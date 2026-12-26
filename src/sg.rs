@@ -1,7 +1,7 @@
 //! Linux transport: CASIO's vendor SCSI commands C0/C1/C2 over SG_IO on /dev/sgN.
 //! Same timing as cg100_restore.py's SgTransport.
 
-use crate::proto::{BACK_WITHIN, CHUNK, Fail, R, Transport};
+use crate::proto::{BACK_WITHIN, CHUNK, Fail, R, REOPEN_WITHIN, Transport, reopen, usb_retry};
 use std::fs;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
@@ -126,7 +126,13 @@ impl SgTransport {
         Ok(SgTransport { path, devnum, file: Some(file), next_ok: Instant::now(), back_within: BACK_WITHIN })
     }
 
+    /// One command, with the same retries as on Windows (proto::usb_retry).
     fn scsi(&mut self, cdb: &[u8; 16], dir: i32, buf: &mut [u8]) -> R<()> {
+        let what = format!("SCSI {:02X} len {}", cdb[0], buf.len());
+        usb_retry(&what, Duration::from_millis(400), &mut || self.scsi_once(cdb, dir, buf))
+    }
+
+    fn scsi_once(&mut self, cdb: &[u8; 16], dir: i32, buf: &mut [u8]) -> R<()> {
         let now = Instant::now();
         if now < self.next_ok {
             sleep(self.next_ok - now);
@@ -244,7 +250,7 @@ impl Transport for SgTransport {
 
     fn write_blind(&mut self, data: &[u8]) -> R<()> {
         let mut buf = data.to_vec();
-        self.scsi(&Self::cdb(0xC2, data.len()), SG_TO_DEV, &mut buf)
+        self.scsi_once(&Self::cdb(0xC2, data.len()), SG_TO_DEV, &mut buf)
     }
 
     fn reconnect(&mut self) -> R<()> {
@@ -263,8 +269,11 @@ impl Transport for SgTransport {
         }
         crate::log::line(&format!("reconnect: back after {} ms", t0.elapsed().as_millis()));
         sleep(Duration::from_secs(1));
-        let (path, _pid, devnum) = find_calc().ok_or_else(|| Fail::Gone("calc vanished after reconnect".into()))?;
-        self.file = Some(open_rw(&path)?);
+        let (file, path, devnum) = reopen(REOPEN_WITHIN, Duration::from_millis(250), &mut || {
+            let (path, _pid, devnum) = find_calc().ok_or_else(|| Fail::Gone("calc vanished after reconnect".into()))?;
+            Ok((open_rw(&path)?, path, devnum))
+        })?;
+        self.file = Some(file);
         self.path = path;
         self.devnum = devnum;
         Ok(())

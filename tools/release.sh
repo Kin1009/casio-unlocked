@@ -11,8 +11,10 @@
 #      sha256 and size), marked latest. Running apps read it from releases/latest/download/latest.json.
 # The binaries never go to GitHub. Needs gh + wrangler logged in, a clean tree and a version not yet released.
 #   tools/release.sh ["release notes, one line"]
+# A CG100+ version on its own, without a new app: tools/release.sh cgplus ... (tools/release-cgplus.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+[ "${1:-}" = cgplus ] && { shift; exec tools/release-cgplus.sh "$@"; }
 export PATH=$HOME/.cargo/bin:$PATH
 REPO=PointOfPressure/casio-unlocked
 PROJECT=casio-unlocked
@@ -67,7 +69,7 @@ touch site/dl/VERSIONS
 { cat site/dl/VERSIONS; printf '%s\n' "$WIN-$V.zip" "$LIN-$V.tar.xz" "SHA256SUMS-$V"; } | awk '!s[$0]++' > site/dl/VERSIONS.new
 mv site/dl/VERSIONS.new site/dl/VERSIONS
 python3 -I - "$V" "$DATE" "$NOTES" "$SITE_URL" "$REPO" site <<'PY'
-import hashlib, html, json, os, sys
+import hashlib, json, os, sys
 v, date, notes, url, repo, site = sys.argv[1:]
 def entry(name):
     p = os.path.join(site, 'dl', name)
@@ -76,18 +78,9 @@ plat = {"windows-x86_64": entry(f"casio-unlocked-windows-{v}.zip"),
         "linux-x86_64": entry(f"casio-unlocked-linux-x86_64-{v}.tar.xz")}
 latest = {"version": v, "date": date, "notes": notes, "source": f"https://github.com/{repo}/tree/v{v}", "platforms": plat}
 open(os.path.join(site, 'latest.json'), 'w').write(json.dumps(latest, indent=2) + "\n")
-w, l = plat["windows-x86_64"], plat["linux-x86_64"]
-mb = lambda e: f"{e['size'] / 1e6:.1f} MB"
-import shutil, string
-src = os.path.join(os.path.dirname(site) or '.', 'tools', 'site-src')
-for f in os.listdir(src):
-    if not f.endswith('.in'):
-        shutil.copy(os.path.join(src, f), os.path.join(site, f))
-page = string.Template(open(os.path.join(src, 'index.html.in')).read()).substitute(
-    v=html.escape(v), date=html.escape(date), repo=repo, win_mb=mb(w), lin_mb=mb(l), win_sha=w['sha256'], lin_sha=l['sha256'])
-open(os.path.join(site, 'index.html'), 'w').write(page)
 PY
-printf '/latest.json\n  Cache-Control: no-cache\n/dl/casio-unlocked-windows.zip\n  Cache-Control: no-cache\n/dl/casio-unlocked-linux-x86_64.tar.xz\n  Cache-Control: no-cache\n/dl/SHA256SUMS\n  Cache-Control: no-cache\n' > site/_headers
+python3 -I tools/site-page.py site "$V" "$DATE" "$REPO"
+printf '/latest.json\n  Cache-Control: no-cache\n/dl/casio-unlocked-windows.zip\n  Cache-Control: no-cache\n/dl/casio-unlocked-linux-x86_64.tar.xz\n  Cache-Control: no-cache\n/dl/SHA256SUMS\n  Cache-Control: no-cache\n/*.woff2\n  Cache-Control: public, max-age=604800\n/*.webp\n  Cache-Control: public, max-age=86400\n/loop.mp4\n  Cache-Control: public, max-age=86400\n' > site/_headers
 # The app's own parser must accept the latest.json it will read.
 got=$("$B" latest site/latest.json) || die "the Linux build refuses site/latest.json"
 echo "$got" | grep -q " $V $SITE_URL/dl/$LIN-$V.tar.xz $(sha256sum "site/dl/$LIN-$V.tar.xz" | cut -c1-64) " || die "latest.json reads as: $got"

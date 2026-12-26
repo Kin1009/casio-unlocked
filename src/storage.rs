@@ -71,6 +71,21 @@ pub fn copy_all(root: &Path, files: &[Copy], progress: &mut dyn FnMut(usize, usi
     Ok(())
 }
 
+/// Test builds: what CU_FAKE_USB's file says is plugged in.
+#[cfg(feature = "fake-drive")]
+pub fn fake_usb() -> Option<String> {
+    let f = std::env::var("CU_FAKE_USB").ok()?;
+    Some(fs::read_to_string(f).unwrap_or_default().trim().to_string())
+}
+
+/// Test builds: the size of the made-up drive in this folder ("flash SIZE FOLDER").
+#[cfg(feature = "fake-drive")]
+fn fake_size(root: &Path) -> Option<u64> {
+    let now = fake_usb()?;
+    let (size, dir) = now.strip_prefix("flash ")?.split_once(' ')?;
+    (Path::new(dir) == root).then(|| size.parse().ok())?
+}
+
 // ------------------------------------------------------------------------- Linux
 
 #[cfg(target_os = "linux")]
@@ -115,6 +130,11 @@ mod imp {
 
     fn find_drive() -> Option<Drive> {
         // test builds only (--features fake-drive): a loop device with a FAT image stands in for the calc
+        #[cfg(feature = "fake-drive")]
+        if let Some(now) = fake_usb() {
+            let (size, dir) = now.strip_prefix("flash ")?.split_once(' ')?;
+            return Some(Drive { disk: dir.into(), dev: dir.into(), size: size.parse().ok()? });
+        }
         #[cfg(feature = "fake-drive")]
         if let Ok(dev) = std::env::var("CU_FAKE_DRIVE") {
             return Some(Drive { disk: dev.clone(), dev, size: 4766208 });
@@ -206,6 +226,10 @@ mod imp {
     }
 
     pub fn mount(d: &Drive) -> anyhow::Result<PathBuf> {
+        #[cfg(feature = "fake-drive")]
+        if fake_size(Path::new(&d.dev)).is_some() {
+            return Ok(d.dev.clone().into());
+        }
         if let Some(p) = mount_point(d) {
             return Ok(p);
         }
@@ -338,6 +362,11 @@ mod imp {
     }
 
     pub fn free(root: &Path) -> u64 {
+        #[cfg(feature = "fake-drive")]
+        if let Some(size) = fake_size(root) {
+            let used: u64 = crate::files::scan(root).unwrap_or_default().iter().map(|e| extra("", e.size, None)).sum();
+            return size.saturating_sub(used);
+        }
         let c = std::ffi::CString::new(root.as_os_str().as_encoded_bytes()).unwrap();
         let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
         if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
@@ -348,6 +377,10 @@ mod imp {
 
     /// The file system's own size, which tells the storage layouts apart (layout::Layout::from_drive).
     pub fn total(root: &Path) -> u64 {
+        #[cfg(feature = "fake-drive")]
+        if let Some(size) = fake_size(root) {
+            return size;
+        }
         let c = std::ffi::CString::new(root.as_os_str().as_encoded_bytes()).unwrap();
         let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
         if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
@@ -359,6 +392,10 @@ mod imp {
     pub fn eject(d: &Drive) -> anyhow::Result<()> {
         unsafe { libc::sync() };
         let own = unmount(d)?;
+        #[cfg(feature = "fake-drive")]
+        if fake_usb().is_some() {
+            return Ok(()); // a folder has no power to turn off
+        }
         let o = Command::new("udisksctl").args(["power-off", "-b", &d.disk]).output()?;
         if !o.status.success() {
             let e = String::from_utf8_lossy(&o.stderr).trim().to_string();

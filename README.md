@@ -8,20 +8,21 @@
 The desktop app that jailbreaks the CASIO fx-CG100 / Graph Math+. One Rust binary per platform (Windows 10/11
 x64 and Linux x86_64), with a [GPUI](https://www.gpui.rs) window. It does this:
 
-- **Jailbreak**: writes CASIO's OS with the add-in menu hook over CASIO's own OS Update protocol, then copies the
-  add-in menu and the apps you tick in USB Flash mode. Open the
+- **Get CG100+**: the first screen follows from what is plugged in (USB Flash mode), with one button. A calculator with
+  nothing on it gets CASIO's OS with the add-in menu hook over CASIO's own OS Update protocol, 15 MB of storage instead
+  of 4.7 MB (model 876 on 02.20; its files are copied to the computer first and put back after), and CG100+. Open the
   menu on the calculator with HOME, then TOOLS.
-- **15 MB storage**: on a model 876 with 02.20, Jailbreak also makes the storage 15 MB instead of 4.7 MB (the files
-  on it are copied to the computer first and put back after), and CG100+ comes with giac. Other models and versions
-  get the normal jailbreak. Tick **Legacy storage (4.7 MB)** to keep the storage as it was.
-- **Restore stock OS**: writes CASIO's unmodified OS back. Files on the calculator stay.
-- **Add apps**: copies games and apps to a calculator that's already jailbroken, without writing the OS.
-- **My files**: in the Apps step (and in Add apps), drop notes (.txt, .md), formula sheets (.md), tables (.csv),
-  pictures (.png, .jpg) and PDFs on the window. The app converts them on the computer into the form CG100+'s
-  Database > My files reads (`src/cudb.rs`; the format is `docs/cudb.md` in CG100+), shows the space they take,
-  checks it fits with the apps, and copies them. Nothing is uploaded.
-- **Update CG100+**: replaces CG100+ with the version inside the app (in USB Flash mode, or on Linux over
-  CG100+'s own USB link while it runs).
+- **Update, add, repair CG100+**: in USB Flash mode, without writing the OS. The app reads a small list
+  (`cgplus.json`: version, what's new, each file's size and SHA-256) from CG100+'s latest release and fetches only the
+  files it doesn't have. Without internet it uses the CG100+ inside the app.
+- **Choose parts**: which parts of CG100+ are on the calculator.
+- **Games and apps**: copies them to a calculator that has the menu, without writing the OS.
+- **Storage size**, **Restore stock OS** (CASIO's unmodified OS; files on the calculator stay) and **Rescue**.
+- **Add files**: puts notes (.txt, .md), formula sheets (.md), tables (.csv), pictures (.png, .jpg, .bmp) and PDFs
+  in CG100+'s Database > My files (USB Flash mode; also from the Apps step). CG100+ 1.0.3 reads its "My files" folder
+  itself, so files go there as they are; only PDFs, pictures it can't read and pictures far bigger than its screen
+  are converted on the computer (`src/myfiles.rs`). For a CG100+ from before 1.0.3 everything is converted into
+  its \CUDB\ folder (`src/cudb.rs`; the format is `docs/cudb.md` in CG100+). Nothing is uploaded.
 
 If a flash stops before anything is written (on Windows usually error 55, a calculator still settling on USB),
 the app waits and tries again by itself, up to 3 more times. It never retries once the write has started.
@@ -121,12 +122,14 @@ At run time, `CU_NO_UPDATE=1` turns off the update check.
   (`src/sg.rs`); Windows over SCSI pass-through (`src/spt.rs`).
 - `src/payload.rs`: the packed files, their SHA-256 check, which OS image fits which model, the app list.
 - `src/storage.rs`, `src/storage_win.rs`, `src/apps.rs`: USB Flash mode: the drive, free space, copy, eject.
-- `src/cudb.rs`: My files: notes, sheets, tables, pictures and PDFs converted for CG100+, its index merged.
+- `src/myfiles.rs`: Add files: which CG100+ is on the calculator, names it opens, files as they are or converted.
+- `src/cudb.rs`: My files for CG100+ 1.0.0 to 1.0.2: everything converted into \CUDB\, its index merged.
 - `src/layout.rs`, `src/files.rs`: the 15 MB storage: which layout the calculator has, the files saved and put back.
-- `src/link.rs`, `src/usbfs.rs`, `src/lz.rs`: Update CG100+ over CG100+'s own USB link (Linux).
+- `src/cgplus.rs`, `src/ui_plus.rs`: CG100+: its list, download and cache, parts, copy, repair, and the first screen.
+- `src/usbfs.rs`: whether an add-in is open with the cable in.
 - `src/update.rs`: the app's own update (`latest.json`, SHA-256 check, swap, restart).
 - `src/selftest.rs`: every job against the mock calculator, plus the OS images' CASIO checksums.
-- `src/ui.rs`: the window. `src/log.rs`: `casio-unlocked.log`.
+- `src/ui.rs`: the window. `src/log.rs`: `casio-unlocked.log`. `src/calclog.rs`: the calculator's error log (CG100P.LOG), sent, then emptied.
 - `tools/`: `make-dist.sh` (both builds and selftests), `pack-payload.sh`, `stub-payload.sh`, `mkpatch.py` (the
   stock-OS patch), `make-storage-patch.py` (the 15 MB storage unlock), `release.sh`, `export-public.sh` (how this repo is made from the private tree).
 
@@ -148,6 +151,9 @@ ported over by hand: keep each one small and about one thing, and say what was r
 - [NESizm](https://github.com/tswilliamson/nesizm) and [Prizoop](https://github.com/tswilliamson/prizoop) by Tim Williamson (MIT), CG100 ports by xamero.
 - [Abyss](https://github.com/TheoPetreanu/abyss-cg100) by ~TanksForDying (GPL-2.0-or-later), after Krillion. ABYSS.DAT is CC BY-SA 4.0, with word frequencies from [wordfreq](https://github.com/rspeer/wordfreq) by Robyn Speer and words from [SCOWL](http://wordlist.aspell.net/).
 
+- [FL74](https://github.com/FL74): how a model 875 on OS 02.20 can run add-ins, and the tests of it on their own calculator.
+- [CG100+](https://github.com/PointOfPressure/cg100-plus): PointOfPressure, Criftal, Kin1009 and bash-zip.
+
 The other CG100 ports, CG100+, Pips and the Bad Apple player are by Casio Unlocked. The originals and their authors are credited above.
 
 ## Licence
@@ -159,4 +165,5 @@ its source is at [cg100-plus](https://github.com/PointOfPressure/cg100-plus).
 Not affiliated with CASIO. Jailbreaking can leave a calculator needing a reflash; use at your own risk.
 
 Questions or a failed flash? Ask in the [Discord](https://discord.gg/RHapgDBtj7). The downloads send their log to us
-after each step by themselves, so there's no need to post it.
+after each step by themselves, and CG100+'s error log from the calculator (crashes and errors, never your
+calculations, answers or files), so there's no need to post them.

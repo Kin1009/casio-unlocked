@@ -1,6 +1,7 @@
 //! The flash job: proto::run with the model/version rule plugged in, plus failure classes the UI can act on.
 //! On Linux it runs in a root helper and talks to the window through text lines (`Msg::line`).
 
+use crate::hold;
 use crate::layout::{self, Data, Found, Known, Layout};
 use crate::payload::{self, Action, Kit};
 use crate::proto::{self, CheckOpts, Event, Fail, Stage, Transport, Write};
@@ -13,11 +14,13 @@ pub struct Job {
     /// gets the normal jailbreak, see `prepare`).
     pub storage: bool,
     pub known: Known,
+    /// It's for CG100+, so a model CG100+ hasn't run on is refused while its own OS still works.
+    pub plus: bool,
 }
 
 impl Job {
     pub fn plain(action: Action) -> Job {
-        Job { action, storage: false, known: Known::default() }
+        Job { action, storage: false, known: Known::default(), plus: false }
     }
     /// The storage layout of the OS this writes.
     pub fn want(&self) -> Layout {
@@ -35,6 +38,9 @@ impl Job {
         if self.known.saved {
             s += ",saved";
         }
+        if self.plus {
+            s += ",plus";
+        }
         s
     }
     /// Anything it doesn't know is None: the helper writes flash, so it never guesses.
@@ -48,12 +54,16 @@ impl Job {
             match p.split_once('=') {
                 Some(("seen", l)) => j.known.seen = Some(Layout::from_tag(l)?),
                 None if p == "saved" => j.known.saved = true,
+                None if p == "plus" => j.plus = true,
                 _ => return None,
             }
         }
         Some(j)
     }
 }
+
+/// Said before anything is written, so nobody waits for an OS that brings them no CG100+.
+pub const NO_PLUS_875: &str = "This calculator is a model 875 (the older screen), and CG100+ hasn't been tested on one yet. Nothing was written. Games and apps can still put the add-in menu on it.";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Why {
@@ -73,6 +83,8 @@ pub enum Why {
     NeedFiles,
     /// Linux: the password prompt was cancelled.
     NoAuth,
+    /// Another copy of this app is working on the calculator (hold.rs). Nothing was sent.
+    Busy,
 }
 
 impl Why {
@@ -86,6 +98,7 @@ impl Why {
             Why::WipeCut => "wipecut",
             Why::NeedFiles => "needfiles",
             Why::NoAuth => "noauth",
+            Why::Busy => "busy",
         }
     }
     fn from_tag(s: &str) -> Why {
@@ -97,6 +110,7 @@ impl Why {
             "wipecut" => Why::WipeCut,
             "needfiles" => Why::NeedFiles,
             "noauth" => Why::NoAuth,
+            "busy" => Why::Busy,
             _ => Why::Before,
         }
     }
@@ -167,8 +181,22 @@ pub fn prepare(
     boot: &[u8],
     ev: &mut dyn FnMut(Event),
 ) -> proto::R<(Kit, Write)> {
-    let k = payload::pick(&boot[proto::ID_IN_BOOT..], ver).map_err(Fail::Refused)?;
+    let id = &boot[proto::ID_IN_BOOT..];
+    let silent_875 = ver.is_none() && &id[..3] == b"875";
+    let known = if silent_875 { None } else { Some(payload::pick(id, ver).map_err(Fail::Refused)?) };
     let found = if ask { layout::probe(tr, boot)? } else { Found::Unknown };
+    let k = match known {
+        Some(k) => k,
+        None => {
+            let is_0200 = matches!(found, Found::Runs(_)) && layout::is_0200(tr)?;
+            let k = payload::pick_silent_875(matches!(found, Found::NoOs(_)), is_0200).map_err(Fail::Refused)?;
+            ev(Event::Status(format!("the 875 reported no version; its flash says {}", if is_0200 { "02.00.0000" } else { "no OS" })));
+            k
+        }
+    };
+    if job.plus && !k.apps_supported() && !matches!(found, Found::NoOs(_)) {
+        return Err(Fail::Refused(NO_PLUS_875.into()));
+    }
     // No version: the calc skipped device info (the flasher was running already) or has no OS any more.
     let on_220 = ver.map_or(found != Found::Unknown, |v| v.starts_with("02.20")) || matches!(found, Found::NoOs(_));
     let job = plain_unless_220(job, k, on_220, ev);
@@ -178,7 +206,21 @@ pub fn prepare(
         k.image_for(job.action).map_err(Fail::Refused)?
     };
     ev(layout::log_line(found, job.known, job.want()));
-    let wipe = layout::decide(found, job.known, job.want())?;
+    let wipe = match found {
+        // 15 MB storage on an 875 comes from another build. Blanking an 875 has never been done from here, and an OS
+        // that can't read the storage would lose the files: hands off as long as the calculator works.
+        Found::Runs(l) if k == Kit::M875 && l != Layout::Stock => {
+            return Err(Fail::Refused(
+                "This model 875 has bigger storage from another build, which this app's OS can't read: its files would be lost. Nothing was written. Use the app that made the storage bigger.".into(),
+            ));
+        }
+        // No OS either: an OS that asks to initialize the storage is better than none. The files are left alone.
+        Found::NoOs(Data::Big) if k == Kit::M875 => {
+            ev(Event::Status("no OS on the 875, and bigger storage from another build: writing only the OS, which will ask to initialize the storage".into()));
+            false
+        }
+        _ => layout::decide(found, job.known, job.want())?,
+    };
     ev(Event::Image(name.into()));
     let mut img = payload::get(name).map_err(|e| Fail::Proto(e.to_string()))?;
     proto::check_image(&img)?;
@@ -203,6 +245,24 @@ pub fn plain_unless_220(job: Job, k: Kit, on_220: bool, ev: &mut dyn FnMut(Event
     }
     ev(Event::Status(format!("15 MB storage: not for model {}{}, so the normal jailbreak", k.model(), if on_220 { "" } else { " off 02.20" })));
     Job { storage: false, ..job }
+}
+
+/// Marks the write as begun (hold::Writing) with the first message that says so, and passes every message on.
+pub struct Held<'a> {
+    send: &'a mut dyn FnMut(Msg),
+    writing: Option<hold::Writing>,
+}
+
+impl<'a> Held<'a> {
+    pub fn new(send: &'a mut dyn FnMut(Msg)) -> Self {
+        Held { send, writing: None }
+    }
+    pub fn send(&mut self, m: Msg) {
+        if matches!(m, Msg::Ev(Event::WipeStarted | Event::WriteStarted)) && self.writing.is_none() {
+            self.writing = Some(hold::writing());
+        }
+        (self.send)(m);
+    }
 }
 
 /// Runs the whole OS write on an open transport. Every outcome ends in exactly one Done or Failed.

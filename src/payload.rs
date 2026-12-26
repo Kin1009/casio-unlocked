@@ -14,8 +14,6 @@ const FILES: &[(&str, &[u8])] = &[
     zst!("os-pair.bin"),
     zst!("menu-876.bin"),
     zst!("menu-875.bin"),
-    zst!("CGOS.g3a"),
-    zst!("CGOS-giac.g3a"),
     zst!("CGDoom.g3a"),
     zst!("DOOM1.WAD"),
     zst!("BadApple.g3a"),
@@ -34,6 +32,13 @@ const FILES: &[(&str, &[u8])] = &[
     zst!("os-2.00-stock-875.bin.patch"),
     zst!("os-2.20-cu-876-storage.bin.patch"),
 ];
+
+/// CG100+'s own files, whichever payload/ holds (build.rs).
+const CGPLUS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/cgplus_files.rs"));
+
+fn files() -> impl Iterator<Item = &'static (&'static str, &'static [u8])> {
+    FILES.iter().chain(CGPLUS)
+}
 
 /// Files cut out of a built-in file: (name, container, offset). Length comes from SIZES. Both OS images
 /// share one stream because they share most of their bytes (tools/pack-payload.sh).
@@ -57,28 +62,17 @@ const SUMS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/payload/SH
 /// Unpacked size of each built-in file, so the Apps step can add up a selection without unpacking it.
 const SIZES: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/payload/SIZES"));
 
-/// Which CG100+ build is inside: "<cg100-addins main commit> <YYYY-MM-DD>" (tools/pack-payload.sh, from
-/// ref/apps/BUILD, which ~/dev/cg100/refresh-installer.sh writes).
-const CGOS_INFO: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/payload/CGOS.info"));
-
-/// "1 Dec 2026, build 78f4dc8" for the screens.
-pub fn cgos_build() -> String {
-    let mut it = CGOS_INFO.split_whitespace();
-    let (hash, date) = (it.next().unwrap_or("?"), it.next().unwrap_or(""));
-    let d: Vec<&str> = date.split('-').collect();
-    const MON: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    match (d.first(), d.get(1).and_then(|m| m.parse::<usize>().ok()), d.get(2).and_then(|x| x.parse::<u32>().ok())) {
-        (Some(y), Some(m @ 1..=12), Some(day)) => format!("{day} {} {y}, build {hash}", MON[m - 1]),
-        _ => format!("build {hash}"),
-    }
-}
-
 /// Unpacked size in bytes. The selftest checks it against the unpacked file.
 pub fn size(name: &str) -> u64 {
     SIZES
         .lines()
         .find_map(|l| l.split_once("  ").filter(|(_, n)| *n == name).and_then(|(s, _)| s.parse().ok()))
         .unwrap_or(0)
+}
+
+/// The built-in file with this SHA-256, if there is one.
+pub fn by_sha(sha: &str) -> Option<&'static str> {
+    SUMS.lines().filter_map(|l| l.split_once("  ")).find(|(h, n)| *h == sha && files().any(|(f, _)| f == n)).map(|(_, n)| n)
 }
 
 pub fn sha256_hex(d: &[u8]) -> String {
@@ -97,8 +91,7 @@ pub fn get(name: &str) -> anyhow::Result<Vec<u8>> {
         anyhow::ensure!(size(name) > 0 && end <= all.len(), "{name} is out of range in {from}");
         all[*off..end].to_vec()
     } else {
-        let (_, z) = FILES
-            .iter()
+        let (_, z) = files()
             .find(|(n, _)| *n == name)
             .ok_or_else(|| anyhow::anyhow!("{name} is not in this build"))?;
         let mut out = Vec::new();
@@ -249,6 +242,14 @@ pub fn pick(model: &[u8], ver: Option<&str>) -> Result<Kit, String> {
     }
 }
 
+/// A model 875 that reports no OS version: its write was cut off, or an earlier try left the flasher running (which
+/// skips device info). `pick` alone would refuse it for good, and a cut-off 875 could never get an OS again. What the
+/// flasher finds in its flash decides instead: no OS that starts, or CASIO's 02.00.0000 (what 02.00.0202 and
+/// 02.00.2202 have there; the 02.00.0212 and 02.10 have other text). Anything else is still refused.
+pub fn pick_silent_875(no_os: bool, is_0200: bool) -> Result<Kit, String> {
+    if no_os || is_0200 { Ok(Kit::M875) } else { pick(b"875", None) }
+}
+
 /// An add-in the Apps step can copy. Every file goes to the drive's root under its payload name.
 pub struct App {
     pub key: &'static str,
@@ -262,17 +263,8 @@ pub struct App {
     pub beta: bool,
 }
 
-/// CG100+ first: it is the main app and the only one ticked by default.
+/// Games and other apps. CG100+ isn't one of them: it has its own section (src/cgplus.rs).
 pub const APPS: &[App] = &[
-    App {
-        key: "cg100plus",
-        label: "CG100+",
-        desc: "Calculate, Equation, Graph and more, with exact answers.",
-        credit: "Casio Unlocked. With 15 MB storage: giac by Bernard Parisse, GPL-3.0.",
-        page: "https://github.com/PointOfPressure/cg100-plus",
-        files: &["CGOS.g3a"],
-        beta: false,
-    },
     App {
         key: "doom",
         label: "DOOM",
@@ -383,13 +375,16 @@ const OLD_MENUS: &[&str] = &[
     "0e2c7cd6799268d77c362efe907b755739fb324d6f8d88ccd8bd9f78f62e5b00", // the early 02.20 menu
 ];
 
-/// SHA-256 of the loaders earlier releases of this app installed (0.5.11-0.5.12, 0.5.13-0.5.17) and Criftal's
-/// flash3 test loader. Add apps replaces these with this build's (it has flash mode, which the CG100+ with giac
-/// needs, and the power-on start). Any other mpm.bin is left alone.
+/// SHA-256 of the loaders earlier versions of this app installed, and Criftal's flash3 test loader. This build's takes
+/// their place (after the OS write, when the list's "os" names them: packaging/cgplus/os.json, which has the same ones).
+/// Any other mpm.bin is left alone.
 const OUR_OLD_LOADERS: &[&str] = &[
     "dc13e34999eacf2bb8788b1c164c3357661acf596816260be86085db4a9202ef", // 0.5.11, 0.5.12
     "b671a5c13c34298d80459aac68fc920579cca2016138a160a8550fc8eed72612", // 0.5.13 to 0.5.17
+    "8abb9382580594a273cd1152d5868e91f1a2acc740c70b71e266cd23f61892fa", // 15 Dec test build
     "5905bab3b6c497e789fc92450b20009af784fb83d749476c5620d49468bb9f83", // 1.0.0 dev (v1hooks loader, 17 Dec)
+    "69905fcbb1a09819a84f5ebbd3d4ea04bb4de6ac0e6e411c503f71a7217ac1d2", // 1.0.0 dev (18 Dec)
+    "13fb9c9deb234d1ba63077114c02e214409af98d34bb59924f45b69125c1ff94", // 1.0.0, 1.0.1, 1.0.2
     "de56ad22cf31702c11e5d971d3391e1e2ad309fd5f0319988624fe3ecbff9aab", // flash3 test (Criftal, 16 Dec)
 ];
 

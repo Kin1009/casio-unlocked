@@ -84,10 +84,10 @@ impl Json {
             _ => None,
         }
     }
-    fn str(&self) -> Option<&str> {
+    pub fn str(&self) -> Option<&str> {
         if let Json::Str(s) = self { Some(s) } else { None }
     }
-    fn num(&self) -> Option<f64> {
+    pub fn num(&self) -> Option<f64> {
         if let Json::Num(n) = self { Some(*n) } else { None }
     }
 }
@@ -240,14 +240,17 @@ pub fn parse_latest(text: &str, platform: &str) -> Option<Latest> {
     let url = p.get("url")?.str()?.to_string();
     let sha256 = p.get("sha256")?.str()?.to_ascii_lowercase();
     let size = p.get("size")?.num()?;
-    let ok = url.starts_with("https://")
-        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+    let ok = good_url(&url)
         && sha256.len() == 64
         && sha256.bytes().all(|b| b.is_ascii_hexdigit())
         && size >= 1.0
         && size <= MAX_SIZE as f64
         && size.fract() == 0.0;
     ok.then_some(Latest { version, url, sha256, size: size as u64 })
+}
+
+pub fn good_url(url: &str) -> bool {
+    url.starts_with("https://") && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 // --- the system's curl and tar ----------------------------------------------------------------------
@@ -296,6 +299,48 @@ fn latest_url() -> String {
     std::env::var("CU_UPDATE_URL").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| LATEST.to_string())
 }
 
+/// A small text file from the net (latest.json, cgplus.json), 64 KB and 15 s at most.
+pub fn get_text(url: &str) -> Result<String, String> {
+    let o = tool("curl")
+        .args(["-fsSL", "--max-time", "15", "--max-filesize", "65536", "--proto", "=https,file", "--proto-redir", "=https"])
+        .arg(url)
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("can't run curl: {e}"))?;
+    if !o.status.success() {
+        return Err(format!("curl exit {}", o.status.code().unwrap_or(-1)));
+    }
+    Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+/// Downloads `url` to `to` and checks its size and SHA-256. `proto`: curl's allowed protocols ("=https").
+pub fn download(url: &str, size: u64, sha256: &str, to: &Path, proto: &str, tick: &mut dyn FnMut(u64)) -> Result<(), String> {
+    let child = tool("curl")
+        .args(["-fsSL", "--connect-timeout", "20", "--max-time", "600", "--proto", proto, "--proto-redir", "=https", "--max-filesize"])
+        .arg((size + 1).to_string())
+        .arg("-o")
+        .arg(to)
+        .arg(url)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("can't run curl: {e}"))?;
+    let st = wait(child, Duration::from_secs(620), || tick(std::fs::metadata(to).map_or(0, |m| m.len()).min(size)))?;
+    if !st.success() {
+        return Err(format!("download failed (curl exit {})", st.code().unwrap_or(-1)));
+    }
+    let got = std::fs::metadata(to).map_err(|e| e.to_string())?.len();
+    tick(got.min(size));
+    if got != size {
+        return Err(format!("download is {got} B, the list says {size} B"));
+    }
+    let sum = sha256_file(to).map_err(|e| e.to_string())?;
+    if sum != sha256 {
+        return Err(format!("SHA-256 mismatch: got {sum}, the list says {sha256}"));
+    }
+    Ok(())
+}
+
 /// On start, off the UI thread: a newer build, or None (up to date, no network, anything odd). Logged.
 pub fn check() -> Option<Latest> {
     if std::env::var_os("CU_NO_UPDATE").is_some() {
@@ -303,19 +348,10 @@ pub fn check() -> Option<Latest> {
         return None;
     }
     let url = latest_url();
-    let out = tool("curl")
-        .args(["-fsSL", "--max-time", "15", "--max-filesize", "65536", "--proto", "=https,file", "--proto-redir", "=https"])
-        .arg(&url)
-        .stderr(Stdio::null())
-        .output();
-    let text = match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
-        Ok(o) => {
-            log::line(&format!("update: no latest.json (curl exit {}), carrying on with {VERSION}", o.status.code().unwrap_or(-1)));
-            return None;
-        }
+    let text = match get_text(&url) {
+        Ok(t) => t,
         Err(e) => {
-            log::line(&format!("update: can't run curl ({e}), carrying on with {VERSION}"));
+            log::line(&format!("update: no latest.json ({e}), carrying on with {VERSION}"));
             return None;
         }
     };
@@ -412,32 +448,8 @@ fn install_in(l: &Latest, exe: &Path, dir: &Path, progress: &mut dyn FnMut(u64, 
     let name = l.url.rsplit('/').next().filter(|n| !n.is_empty() && !n.contains(['\\', ':'])).unwrap_or("download");
     let archive = dir.join(name);
     log::line(&format!("update: downloading {} ({} B) to {}", l.url, l.size, archive.display()));
-    let child = tool("curl")
-        .args(["-fsSL", "--max-time", "600", "--proto", "=https", "--proto-redir", "=https", "--max-filesize"])
-        .arg((l.size + 1).to_string())
-        .arg("-o")
-        .arg(&archive)
-        .arg(&l.url)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("can't run curl: {e}"))?;
-    let st = wait(child, Duration::from_secs(620), || {
-        progress(std::fs::metadata(&archive).map_or(0, |m| m.len()).min(l.size), l.size)
-    })?;
-    if !st.success() {
-        return Err(format!("download failed (curl exit {})", st.code().unwrap_or(-1)));
-    }
-    let got = std::fs::metadata(&archive).map_err(|e| e.to_string())?.len();
-    progress(got.min(l.size), l.size);
-    if got != l.size {
-        return Err(format!("download is {got} B, latest.json says {} B", l.size));
-    }
-    let sum = sha256_file(&archive).map_err(|e| e.to_string())?;
-    if sum != l.sha256 {
-        return Err(format!("SHA-256 mismatch: got {sum}, latest.json says {}", l.sha256));
-    }
-    log::line(&format!("update: downloaded {got} B, SHA-256 {sum} matches"));
+    download(&l.url, l.size, &l.sha256, &archive, "=https", &mut |n| progress(n, l.size))?;
+    log::line(&format!("update: downloaded {} B, SHA-256 {} matches", l.size, l.sha256));
 
     let out = dir.join("unpacked");
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;

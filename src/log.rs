@@ -66,6 +66,8 @@ pub fn start(mode: &str) {
     std::panic::set_hook(Box::new(|p| {
         line(&format!("PANIC: {p}"));
         eprintln!("{p}");
+        // The write first: sending the log may take 15 s, and an abort may follow this hook.
+        crate::hold::wait_for_write();
         send("panic", true);
     }));
 }
@@ -143,57 +145,53 @@ fn scrub(text: &str) -> String {
     t
 }
 
+/// Where logs go. Test builds (--features fake-drive) can point it at a relay on this computer: CU_FAKE_HOOK.
+fn hook() -> Option<String> {
+    #[cfg(feature = "fake-drive")]
+    if let Ok(h) = std::env::var("CU_FAKE_HOOK") {
+        return h.starts_with("http://127.0.0.1:").then_some(h);
+    }
+    HOOK.filter(|h| h.starts_with("https://")).map(String::from)
+}
+
+/// This run's lines not sent yet, scrubbed, and where they start and end in the file. They count as sent from
+/// here on; `unsent` takes that back.
+fn fresh() -> Option<(String, u64, u64)> {
+    let p = path()?;
+    let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
+    let all = std::fs::read(&p).ok()?;
+    // The file restarted past MAX: send from its start.
+    let from = if (*sent as usize) <= all.len() { *sent as usize } else { 0 };
+    *sent = all.len() as u64;
+    Some((scrub(&String::from_utf8_lossy(&all[from..])), from as u64, all.len() as u64))
+}
+
+/// A send that failed: its lines go with the next one, unless another send has carried on past them.
+fn unsent(from: u64, to: u64) {
+    let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
+    if *sent == to {
+        *sent = from;
+    }
+}
+
 /// Sends this run's new log lines to the team (the log relay, through curl: Windows 10+ and most Linux
 /// desktops have it, and it keeps TLS out of the binary). `why` heads the message ("jailbreak failed").
 /// Off the UI thread unless `wait`, used when the app is closing so the send isn't cut off.
 pub fn send(why: &str, wait: bool) {
-    let Some(hook) = HOOK.filter(|h| h.starts_with("https://")) else { return };
+    let Some(hook) = hook() else { return };
     if HELPER.load(Ordering::Relaxed) {
         return;
     }
-    let Some(p) = path() else { return };
-    let text = {
-        let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
-        let Ok(all) = std::fs::read(&p) else { return };
-        // The file restarted past MAX: send from its start.
-        let from = if (*sent as usize) <= all.len() { *sent as usize } else { 0 };
-        if from == all.len() {
-            return;
-        }
-        *sent = all.len() as u64;
-        scrub(&String::from_utf8_lossy(&all[from..]))
-    };
+    let Some((text, from, to)) = fresh() else { return };
+    if from == to {
+        return;
+    }
     let why = scrub(why);
     let job = move || {
-        let dir = std::env::temp_dir();
-        let f = dir.join(format!("casio-unlocked-send-{}-{}.log", std::process::id(), stamp_ms()));
-        if std::fs::write(&f, &text).is_err() {
-            return;
+        let ok = post(&hook, &why, &text);
+        if !ok {
+            unsent(from, to);
         }
-        let head = format!(
-            "{} {} {}: {}",
-            env!("CARGO_PKG_VERSION"),
-            std::env::consts::OS,
-            std::env::consts::ARCH,
-            why.chars().take(300).collect::<String>()
-        );
-        let json = format!("{{\"content\":{},\"allowed_mentions\":{{\"parse\":[]}}}}", json_str(&head));
-        let mut c = std::process::Command::new("curl");
-        c.args(["-sf", "-o", if cfg!(windows) { "NUL" } else { "/dev/null" }, "--max-time", "15", "--form-string"])
-            .arg(format!("payload_json={json}"))
-            .arg("-F")
-            .arg(format!("files[0]=@{};filename=casio-unlocked.log;type=text/plain", f.display()))
-            .arg(hook)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flash
-        }
-        let ok = c.status().is_ok_and(|s| s.success());
-        let _ = std::fs::remove_file(&f);
         line(if ok { "log sent" } else { "log not sent (no curl or no internet)" });
     };
     if wait {
@@ -201,6 +199,51 @@ pub fn send(why: &str, wait: bool) {
     } else {
         std::thread::spawn(job);
     }
+}
+
+/// Sends the calculator's error log (src/calclog.rs) after this run's new lines, as one file, and waits for the
+/// answer: true only when the relay said it was passed on, so the calculator's copy can be emptied.
+pub fn send_calc(why: &str, calc: &str) -> bool {
+    let Some(hook) = hook() else { return false };
+    let (mine, from, to) = fresh().unwrap_or_default();
+    let ok = post(&hook, why, &format!("{mine}\n==== CG100P.LOG from the calculator ====\n{calc}"));
+    if !ok {
+        unsent(from, to);
+    }
+    ok
+}
+
+/// One message with one text file, in the shape functions/api/log.js takes. True when it arrived: the relay
+/// answers "ok" once Discord has it (a hook straight to Discord answers with nothing).
+fn post(hook: &str, why: &str, text: &str) -> bool {
+    let f = std::env::temp_dir().join(format!("casio-unlocked-send-{}-{}.log", std::process::id(), stamp_ms()));
+    if std::fs::write(&f, text).is_err() {
+        return false;
+    }
+    let head = format!(
+        "{} {} {}: {}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        why.chars().take(300).collect::<String>()
+    );
+    let json = format!("{{\"content\":{},\"allowed_mentions\":{{\"parse\":[]}}}}", json_str(&head));
+    let mut c = std::process::Command::new("curl");
+    c.args(["-sf", "--max-time", "15", "--form-string"])
+        .arg(format!("payload_json={json}"))
+        .arg("-F")
+        .arg(format!("files[0]=@{};filename=casio-unlocked.log;type=text/plain", f.display()))
+        .arg(hook)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flash
+    }
+    let ok = c.output().is_ok_and(|o| o.status.success() && matches!(o.stdout.trim_ascii(), b"ok" | b""));
+    let _ = std::fs::remove_file(&f);
+    ok
 }
 
 fn stamp_ms() -> u128 {

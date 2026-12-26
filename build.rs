@@ -1,4 +1,24 @@
+/// The CG100+ files in payload/ (CGOS*.g3a and the CG*.CGP parts), as a table for src/payload.rs: which there are
+/// follows from packaging/cgplus/built-in.json (tools/pack-payload.sh), so a new part needs no change in the source.
+fn cgplus_files() {
+    let root = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let mut names: Vec<String> = std::fs::read_dir(root.join("payload"))
+        .expect("payload/ is missing: tools/pack-payload.sh or tools/stub-payload.sh")
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok()?.strip_suffix(".zst").map(str::to_string))
+        .filter(|n| (n.starts_with("CGOS") && n.ends_with(".g3a")) || (n.starts_with("CG") && n.ends_with(".CGP")))
+        .collect();
+    names.sort();
+    let rows: String = names
+        .iter()
+        .map(|n| format!("({n:?}, include_bytes!({:?}).as_slice()),\n", root.join("payload").join(format!("{n}.zst"))))
+        .collect();
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("cgplus_files.rs");
+    std::fs::write(out, format!("&[\n{rows}]")).expect("writing cgplus_files.rs");
+}
+
 fn main() {
+    cgplus_files();
     println!("cargo:rerun-if-changed=assets/windows/app.rc");
     println!("cargo:rerun-if-changed=assets/windows/app.manifest");
     println!("cargo:rerun-if-changed=assets/icon.ico");

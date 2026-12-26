@@ -1,6 +1,6 @@
 [package]
 name = "casio-unlocked"
-version = "1.0.2"
+version = "2.0.0"
 edition = "2024"
 description = "fx-CG100 jailbreak installer"
 license = "LGPL-3.0-or-later"
@@ -18,7 +18,8 @@ ruzstd = "0.9"
 sha2 = "0.10"
 anyhow = "1"
 # My files (src/cudb.rs): pictures in (gpui already builds image 0.25 with these), PDFs drawn in pure Rust.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# bmp, gif, webp, tiff (1.0.3, src/myfiles.rs): gpui's own image dependency builds them already (its default formats).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp", "tiff"] }
 hayro = "0.10"
 
 [target.'cfg(unix)'.dependencies]
@@ -33,6 +34,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Security",
     "Win32_System_Console",
+    "Win32_System_Power",
+    "Win32_System_Threading",
     "Win32_Storage_IscsiDisc",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -59,5 +62,7 @@ gpui = { path = "vendor/gpui" }
 blade-graphics = { path = "vendor/blade-graphics" }
 
 [features]
-# test only: CU_FAKE_DRIVE=/dev/loopN makes a loop device stand in for the calculator drive
+# test only: CU_FAKE_DRIVE=/dev/loopN makes a loop device stand in for the calculator drive. CU_FAKE_USB=FILE goes
+# further: FILE says what is plugged in ("none", "os", "link" or "flash SIZE FOLDER") and an OS write is only played
+# (tools/fake-calc.py walks the window through a first install and an update that way).
 fake-drive = []

@@ -79,8 +79,11 @@ pub enum Data {
 
 const P2: u32 = 0xA000_0000;
 const OS_HEAD: u32 = P2 + 0x20000;
-/// `mov #61,r1; mov #38,r2` and what follows, in 02.20's storage driver (CG100-KNOWLEDGE 28).
-const CONFIG: u32 = P2 + 0x3A_EF02;
+/// `mov #61,r1; mov #38,r2` and what follows, in the storage driver of 02.20 (CG100-KNOWLEDGE 28) and of the 875's
+/// 02.00: the same code in another place. This app has no 15 MB image for the 02.00, but other builds do, and a
+/// calculator that has one must not be taken for a 4.7 MB one. Every other OS has no storage patch.
+const CONFIGS: [(&[u8; 10], u32); 2] = [(b"02.20.0000", P2 + 0x3A_EF02), (V0200, P2 + 0x34_9EAA)];
+const V0200: &[u8; 10] = b"02.00.0000";
 const CONFIG_STOCK: [u8; 10] = [0xE1, 0x3D, 0xE2, 0x26, 0x55, 0x43, 0x15, 0x72, 0x55, 0x43];
 const CONFIG_BIG: [u8; 10] = [0xE1, 0x47, 0xE2, 0x77, 0x55, 0x43, 0x15, 0x72, 0x41, 0x00];
 /// The first flash past CASIO's 61 blocks, and what one blank check covers. The flasher only gives a 16-bit
@@ -90,7 +93,8 @@ const PIECE: usize = 0xF000;
 
 /// The storage config bytes as the selftest finds them in our images.
 pub fn config_of(img: &[u8]) -> Option<Layout> {
-    let at = (CONFIG - P2) as usize;
+    let ver = img.get(0x2_0020..0x2_002A)?;
+    let at = (CONFIGS.iter().find(|(v, _)| &v[..] == ver)?.1 - P2) as usize;
     match img.get(at..at + 10)? {
         b if b == CONFIG_STOCK => Some(Layout::Stock),
         b if b == CONFIG_BIG => Some(Layout::Big),
@@ -151,15 +155,23 @@ pub fn probe(tr: &mut dyn Transport, boot: &[u8]) -> R<Found> {
         };
         return Ok(Found::NoOs(data));
     }
-    // The storage patch only exists for 02.20.
-    let l = if !p.is(OS_HEAD + 0x20, b"02.20.0000")? || p.is(CONFIG, &CONFIG_STOCK)? {
-        Layout::Stock
-    } else if p.is(CONFIG, &CONFIG_BIG)? {
-        Layout::Big
-    } else {
-        Layout::Other
-    };
-    Ok(Found::Runs(l))
+    for (ver, at) in CONFIGS {
+        if p.is(OS_HEAD + 0x20, ver)? {
+            return Ok(Found::Runs(if p.is(at, &CONFIG_STOCK)? {
+                Layout::Stock
+            } else if p.is(at, &CONFIG_BIG)? {
+                Layout::Big
+            } else {
+                Layout::Other
+            }));
+        }
+    }
+    Ok(Found::Runs(Layout::Stock))
+}
+
+/// Is the OS in flash CASIO's 02.00.0000? Only asked when the flasher's answers can be trusted (`probe` said Runs).
+pub fn is_0200(tr: &mut dyn Transport) -> R<bool> {
+    Probe(tr).is(OS_HEAD + 0x20, V0200)
 }
 
 /// What the app knows besides: the drive it saw in USB Flash mode, and whether its files are all saved.

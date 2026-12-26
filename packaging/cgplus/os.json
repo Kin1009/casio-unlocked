@@ -1,0 +1,13 @@
+{
+ "why": "ON can open CG100+ straight away now, without Casio's HOME first, and that is part of the calculator's OS.",
+ "small": false,
+ "loaders": [
+  "dc13e34999eacf2bb8788b1c164c3357661acf596816260be86085db4a9202ef",
+  "b671a5c13c34298d80459aac68fc920579cca2016138a160a8550fc8eed72612",
+  "5905bab3b6c497e789fc92450b20009af784fb83d749476c5620d49468bb9f83",
+  "de56ad22cf31702c11e5d971d3391e1e2ad309fd5f0319988624fe3ecbff9aab",
+  "8abb9382580594a273cd1152d5868e91f1a2acc740c70b71e266cd23f61892fa",
+  "69905fcbb1a09819a84f5ebbd3d4ea04bb4de6ac0e6e411c503f71a7217ac1d2",
+  "13fb9c9deb234d1ba63077114c02e214409af98d34bb59924f45b69125c1ff94"
+ ]
+}

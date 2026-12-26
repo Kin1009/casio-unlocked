@@ -118,7 +118,7 @@ fn read_by(open: &fs::OpenOptions, p: &Path) -> io::Result<Vec<u8>> {
 
 /// The file as the drive holds it, not as the computer remembers it. Falls back to a normal read (a drive
 /// that doesn't take direct reads, or one bad transfer).
-fn read_drive(p: &Path) -> io::Result<Vec<u8>> {
+pub fn read_drive(p: &Path) -> io::Result<Vec<u8>> {
     let mut direct = fs::OpenOptions::new();
     direct.read(true);
     #[cfg(target_os = "linux")]
@@ -128,7 +128,7 @@ fn read_drive(p: &Path) -> io::Result<Vec<u8>> {
     read_by(&direct, p).or_else(|_| read_by(fs::OpenOptions::new().read(true), p))
 }
 
-fn write_drive(p: &Path, d: &[u8]) -> io::Result<()> {
+pub fn write_drive(p: &Path, d: &[u8]) -> io::Result<()> {
     let mut o = fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
     #[cfg(target_os = "linux")]

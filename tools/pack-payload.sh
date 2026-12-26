@@ -2,7 +2,12 @@
 # Rebuilds payload/*.zst from ref/. The app embeds these and checks payload/SHA256SUMS after unpacking.
 #   tools/pack-payload.sh            everything
 #   tools/pack-payload.sh CGOS.g3a   only CG100+ (ref/apps/CGOS.g3a): its .zst, its SHA256SUMS and SIZES
-#                                    lines (in place) and payload/CGOS.info. Same bytes as a full run.
+#                                    lines (in place), payload/CGOS.info and payload/cgplus.json. For a CG100+ of
+#                                    one file only. Same bytes as a full run.
+#   tools/pack-payload.sh cgplus BUILD DATE NEWS...
+#                                    CG100+ in parts: BUILD is a cg100-addins build folder (parts.json, CGOS.g3a, the
+#                                    CG*.CGP). Replaces every CG100+ file in payload/ and writes built-in.json; the
+#                                    files are kept in ref/apps/ for full runs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 R=ref
@@ -16,7 +21,27 @@ cgos_info() {
     read -r h d _ < "$R/apps/BUILD" || true
     echo "${h:-unknown} ${d:-$(date -u -r "$R/apps/CGOS.g3a" +%Y-%m-%d)}" > payload/CGOS.info
 }
-if [ "${1:-}" = CGOS.g3a ]; then
+if [ "${1:-}" = cgplus ]; then
+    B=${2:?a build folder}; shift 2
+    tools/cgplus-list.py embed "$B" "$@"    # checks every file against parts.json
+    mkdir -p "$R/apps"
+    rm -f payload/CGOS*.g3a.zst payload/CG*.CGP.zst
+    sed -i -E '/  (CGOS.*\.g3a|CG.*\.CGP)$/d' payload/SHA256SUMS payload/SIZES
+    for f in $(tools/cgplus-list.py from); do
+        cp "$B/$f" "$R/apps/$f"
+        pack "apps/$f" "$f"
+        echo "$(sha256sum "payload/$f.raw" | cut -d' ' -f1)  $f" >> payload/SHA256SUMS
+        echo "$(stat -c %s "payload/$f.raw")  $f" >> payload/SIZES
+        rm -f "payload/$f.raw"
+    done
+    python3 -Ic 'import json,sys; print(json.load(open(sys.argv[1]))["build"], sys.argv[2])' "$B/parts.json" "$1" | tee "$R/apps/BUILD" > payload/CGOS.info
+    tools/cgplus-list.py built-in
+    exit 0
+elif [ "${1:-}" = CGOS.g3a ]; then
+    # A core with a set id belongs to parts of the same build: alone it would be a CG100+ with none of them.
+    if grep -aq 'CGSET:[0-9a-f]\{8\}' "$R/apps/CGOS.g3a" || tools/cgplus-list.py from | grep -q 'CGP$'; then
+        echo "this CG100+ comes in parts: tools/pack-payload.sh cgplus BUILD DATE NEWS..." >&2; exit 1
+    fi
     pack apps/CGOS.g3a CGOS.g3a
     sum=$(sha256sum payload/CGOS.g3a.raw | cut -d' ' -f1)
     size=$(stat -c %s payload/CGOS.g3a.raw)
@@ -25,9 +50,10 @@ if [ "${1:-}" = CGOS.g3a ]; then
     rm -f payload/CGOS.g3a.raw
     grep -qx "$sum  CGOS.g3a" payload/SHA256SUMS && grep -qx "$size  CGOS.g3a" payload/SIZES
     cgos_info
+    tools/cgplus-list.py built-in
     exit 0
 elif [ -n "${1:-}" ]; then
-    echo "usage: tools/pack-payload.sh [CGOS.g3a]" >&2; exit 2
+    echo "usage: tools/pack-payload.sh [CGOS.g3a | cgplus BUILD DATE NEWS...]" >&2; exit 2
 fi
 rm -f payload/os-2.20-cu-876.bin.zst payload/os-2.00-cu-875.bin.zst
 pack restore/flasher-bfd.bin          flasher-bfd.bin
@@ -42,10 +68,10 @@ done
 # Our own loader and hook (~/dev/cu-loader, tests/run-all.sh). mpm.bin is the file name the hook loads.
 pack cu/mpm.bin                        menu-876.bin
 pack cu/mpm.bin                        menu-875.bin
-pack apps/CGOS.g3a                     CGOS.g3a
-# CG100+ with giac (cg100-addins tools/build-giac.sh, 1.0.0): ~4.7 MB, runs from flash under the loader's flash
-# mode, so it only goes on a 15 MB storage (apps.rs picks it by the drive's size; it lands as CGOS.g3a).
-pack apps/CGOS-giac.g3a                CGOS-giac.g3a
+# CG100+: the files packaging/cgplus/built-in.json names. In 1.0.x that is CGOS.g3a and CGOS-giac.g3a (cg100-addins
+# tools/build-giac.sh: ~4.7 MB, runs from flash, so it only goes on a 15 MB storage, as CGOS.g3a).
+rm -f payload/CGOS*.g3a.zst payload/CG*.CGP.zst
+for f in $(tools/cgplus-list.py from); do pack "apps/$f" "$f"; done
 pack apps/CGDoom.g3a                   CGDoom.g3a
 pack apps/DOOM1.WAD                    DOOM1.WAD
 pack apps/BadApple.g3a                 BadApple.g3a
@@ -76,4 +102,5 @@ patch cu/os-2.20-cu-876.bin cu/os-2.20-cu-876-storage.bin os-2.20-cu-876-storage
 (cd payload && { sha256sum *.raw | sed 's/\.raw$//'; cat *.sum; } > SHA256SUMS \
     && { for f in *.raw; do echo "$(stat -c %s "$f")  ${f%.raw}"; done; cat *.size; } > SIZES && rm -f *.raw *.sum *.size)
 cgos_info
+tools/cgplus-list.py built-in
 ls -la payload

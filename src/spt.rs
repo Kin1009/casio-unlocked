@@ -1,7 +1,7 @@
 //! Windows transport: CASIO's vendor SCSI commands C0/C1/C2 through IOCTL_SCSI_PASS_THROUGH_DIRECT
 //! on the calc's USBSTOR device. No driver install; needs the admin rights the manifest asks for.
 
-use crate::proto::{BACK_WITHIN, CHUNK, Fail, R, Transport};
+use crate::proto::{BACK_WITHIN, CHUNK, Fail, R, REOPEN_WITHIN, Transport, reopen, usb_retry};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
@@ -239,35 +239,12 @@ impl SptTransport {
         Ok(SptTransport { h, usb_id, buf: Box::new(Aligned([0; CHUNK])), next_ok: Instant::now(), back_within: BACK_WITHIN, poll: POLL_BOOT })
     }
 
-    /// One pass-through command, tried up to 3 more times if Windows fails the call itself (error 31 and
-    /// friends: the USB transfer broke, not the calc saying no), 400 ms apart. Illusionary's first clean
-    /// Windows flash (0.5.0) had 7 single drops, each saved by one retry; two in a row would have cut the
-    /// write. If a write had in fact got through, the calc sees a bad packet and says so; that stops the
-    /// job, which it would have anyway.
+    /// One pass-through command, with retries 400 ms apart if Windows fails the call itself (error 31 and friends).
     fn scsi(&mut self, cdb: [u8; 16], data_in: bool, n: usize) -> R<()> {
-        const RETRIES: u32 = 3;
-        let first = match self.scsi_once(cdb, data_in, n) {
-            Err(Fail::Gone(first)) if self.h != INVALID_HANDLE_VALUE => first,
-            r => return r,
-        };
-        let mut r = Err(Fail::Gone(first.clone()));
-        for k in 1..=RETRIES {
-            sleep(Duration::from_millis(400));
-            crate::log::line(&format!("SCSI {:02X} len {n}: retry {k}/{RETRIES}", cdb[0]));
-            r = self.scsi_once(cdb, data_in, n);
-            match &r {
-                Ok(()) => {
-                    crate::log::line(&format!("SCSI {:02X} len {n}: retry {k} worked", cdb[0]));
-                    return r;
-                }
-                Err(Fail::Gone(_)) if self.h != INVALID_HANDLE_VALUE && k < RETRIES => {}
-                Err(e) => {
-                    crate::log::line(&format!("SCSI {:02X} len {n}: retry {k} failed ({e}); giving up, first: {first}", cdb[0]));
-                    return r;
-                }
-            }
+        if self.h == INVALID_HANDLE_VALUE {
+            return self.scsi_once(cdb, data_in, n);
         }
-        r
+        usb_retry(&format!("SCSI {:02X} len {n}", cdb[0]), Duration::from_millis(400), &mut || self.scsi_once(cdb, data_in, n))
     }
 
     fn scsi_once(&mut self, cdb: [u8; 16], data_in: bool, n: usize) -> R<()> {
@@ -414,7 +391,12 @@ impl Transport for SptTransport {
         };
         crate::log::line(&format!("reconnect: back after {} ms as {id}", t0.elapsed().as_millis()));
         sleep(Duration::from_secs(1));
-        self.h = open_path(&path)?;
+        let mut at = Some((path, id));
+        let (h, id) = reopen(REOPEN_WITHIN, Duration::from_millis(250), &mut || {
+            let (path, id) = at.take().or_else(find_calc).ok_or_else(|| Fail::Gone("calc vanished after reconnect".into()))?;
+            Ok((open_path(&path)?, id))
+        })?;
+        self.h = h;
         self.usb_id = id;
         self.poll = POLL_FLASHER;
         Ok(())

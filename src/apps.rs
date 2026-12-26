@@ -1,8 +1,10 @@
 //! The Apps step without the window: what's on the drive, how much a selection needs, and the copy.
 //! Used by the UI and by the selftest (on a plain folder standing in for the drive).
 
+use crate::cgplus;
 use crate::files::{self, Entry};
 use crate::layout::Layout;
+use crate::myfiles::{self, Format};
 use crate::payload::{self, APPS, Menu};
 use crate::storage::{self, Copy};
 use std::fs;
@@ -20,16 +22,16 @@ pub struct Look {
     /// The drive's size and everything on it, for the steps that save the files and put them back.
     pub total: u64,
     pub files: Vec<Entry>,
-    /// A 15 MB storage: CG100+ goes on with giac (`cgos_src`).
+    /// A 15 MB storage.
     pub big: bool,
     /// Its mpm.bin is one of our older loaders: Add apps brings it up to date.
     pub old_loader: bool,
-}
-
-/// Which CG100+ goes on a drive: the one with giac on a 15 MB storage (4.7 MB, it runs from flash under this
-/// build's loader), the normal one everywhere else.
-pub fn cgos_src(big: bool) -> &'static str {
-    if big { "CGOS-giac.g3a" } else { "CGOS.g3a" }
+    /// Where its CG100+ reads My files (src/myfiles.rs): the folder, or \CUDB\ for one from before 1.0.3.
+    pub fmt: Format,
+    /// Its "My files" folder: (name, size) of each entry.
+    pub myfiles: Vec<(String, u64)>,
+    /// CG100+ on it: version, parts, what a cut-off update left (src/cgplus.rs).
+    pub plus: cgplus::OnCalc,
 }
 
 /// A drive of this size is the 15 MB storage.
@@ -37,21 +39,16 @@ pub fn is_big(total: u64) -> bool {
     Layout::from_drive(total) == Layout::Big
 }
 
-/// The payload file that goes to this drive name.
-fn src_of(dst: &'static str, big: bool) -> &'static str {
-    if dst == "CGOS.g3a" { cgos_src(big) } else { dst }
-}
-
-/// What an app takes, unpacked, for a drive of this kind.
-pub fn app_bytes(i: usize, big: bool) -> u64 {
-    APPS[i].files.iter().map(|f| payload::size(src_of(f, big))).sum()
+/// What an app takes, unpacked.
+pub fn app_bytes(i: usize) -> u64 {
+    APPS[i].files.iter().map(|f| payload::size(f)).sum()
 }
 
 /// The drive as those steps see it: its size, which gives the storage layout, and the list of files.
 pub fn look_files(root: &Path) -> anyhow::Result<Look> {
     let total = storage::total(root);
     anyhow::ensure!(total > 0, "its size can't be read");
-    Ok(Look { free: storage::free(root), menu: Menu::Ok, have: vec![], menu_is: None, total, files: files::scan(root)?, big: is_big(total), old_loader: false })
+    Ok(Look { free: storage::free(root), menu: Menu::Ok, have: vec![], menu_is: None, total, files: files::scan(root)?, big: is_big(total), old_loader: false, fmt: Format::Folder, myfiles: vec![], plus: Default::default() })
 }
 
 /// Every drive name the Apps step may write.
@@ -76,14 +73,14 @@ pub fn look_sized(root: &Path, free: u64, total: u64) -> Look {
     for name in all_names() {
         let Ok(m) = fs::metadata(root.join(name)) else { continue };
         // Only read a file back when its size already matches one of ours.
-        let src = src_of(name, big);
-        let same = name != "mpm.bin"
-            && m.len() == payload::size(src)
-            && fs::read(root.join(name)).ok().zip(payload::get(src).ok()).is_some_and(|(a, b)| a == b);
+        let same = name != "mpm.bin" && m.len() == payload::size(name) && fs::read(root.join(name)).ok().zip(payload::get(name).ok()).is_some_and(|(a, b)| a == b);
         have.push((name, m.len(), same));
     }
     let old_loader = on_drive.as_deref().is_some_and(payload::old_loader);
-    Look { free, menu, have, menu_is, total, files: vec![], big, old_loader }
+    let cgos = fs::read(root.join(cgplus::CORE)).ok();
+    let fmt = myfiles::format_for(cgos.as_deref());
+    let plus = cgplus::read_calc(root, cgos.as_deref(), on_drive.as_deref());
+    Look { free, menu, have, menu_is, total, files: vec![], big, old_loader, fmt, myfiles: myfiles::read_drive(root), plus }
 }
 
 impl Look {
@@ -115,48 +112,18 @@ impl Look {
     }
 }
 
-/// The picks a fresh Apps step starts with: CG100+ only, when apps can run at all.
-pub fn default_picks(supported: bool) -> Vec<bool> {
-    (0..APPS.len()).map(|i| supported && i == 0).collect()
+/// The picks a fresh Apps step starts with: none.
+pub fn no_picks() -> Vec<bool> {
+    vec![false; APPS.len()]
 }
 
-/// (payload name, drive name) pairs: the menu if given, then each picked app's files. `big`: a 15 MB storage.
-pub fn plan(menu: Option<&'static str>, picked: &[bool], big: bool) -> Vec<(&'static str, &'static str)> {
+/// (payload name, drive name) pairs: the menu if given, then each picked app's files.
+pub fn plan(menu: Option<&'static str>, picked: &[bool]) -> Vec<(&'static str, &'static str)> {
     let mut out: Vec<_> = menu.map(|m| (m, "mpm.bin")).into_iter().collect();
     for (a, _) in APPS.iter().zip(picked).filter(|(_, on)| **on) {
-        out.extend(a.files.iter().map(|f| (src_of(f, big), *f)));
+        out.extend(a.files.iter().map(|f| (*f, *f)));
     }
     out
-}
-
-/// Update CG100+ copies this and nothing else: never CG100P.CFG, the menu or any other file.
-pub const UPDATE: &[(&str, &str)] = &[("CGOS.g3a", "CGOS.g3a")];
-/// The same on a 15 MB storage: the CG100+ with giac, under the same name.
-pub const UPDATE_BIG: &[(&str, &str)] = &[("CGOS-giac.g3a", "CGOS.g3a")];
-
-pub fn update_list(big: bool) -> &'static [(&'static str, &'static str)] {
-    if big { UPDATE_BIG } else { UPDATE }
-}
-
-/// Index of CG100+ in APPS.
-pub const CGOS: usize = 0;
-
-#[derive(Debug, PartialEq)]
-pub enum Updated {
-    /// The calculator already had this CG100+, byte for byte: nothing written.
-    Same,
-    Copied,
-}
-
-/// Update CG100+ in USB Flash mode: `install` with only CGOS.g3a. The space check counts the old
-/// CGOS.g3a's clusters as freed (it's overwritten).
-pub fn update(root: &Path, free: u64, big: bool, progress: &mut dyn FnMut(usize, usize)) -> Result<Updated, Fail> {
-    let list = update_list(big);
-    let new = payload::get(list[0].0).map_err(|e| Fail::Damaged(e.to_string()))?;
-    if fs::read(root.join(list[0].1)).is_ok_and(|d| d == new) {
-        return Ok(Updated::Same);
-    }
-    install(root, free, list, progress).map(|_| Updated::Copied)
 }
 
 #[derive(Debug, PartialEq)]
@@ -175,12 +142,17 @@ pub fn install(root: &Path, free: u64, list: &[(&str, &str)], progress: &mut dyn
     install_all(root, free, list, &[], progress).map(|_| ())
 }
 
-/// The apps, then the person's own files into \CUDB\ (src/cudb.rs), with one space check for both before
-/// anything is written. Returns how many of the files were copied (ones already there are left out).
+/// The apps, then the person's own files (into "My files", or \CUDB\ for a CG100+ from before 1.0.3, as the
+/// items were converted: src/myfiles.rs), with one space check for both before anything is written. Returns how
+/// many of the files were copied (ones already there are left out).
 pub fn install_all(root: &Path, free: u64, list: &[(&str, &str)], mine: &[crate::cudb::Item], progress: &mut dyn FnMut(usize, usize)) -> Result<usize, Fail> {
     use crate::cudb;
-    let plan = if mine.is_empty() { None } else { Some(cudb::plan(&cudb::read_drive(root), mine).map_err(Fail::Refused)?) };
-    let mine_need = plan.as_ref().map_or(0, |p| cudb::need(root, p));
+    let folder = mine.first().is_some_and(|i| !i.name.is_empty());
+    let mine_need = match (mine.is_empty(), folder) {
+        (true, _) => 0,
+        (false, true) => myfiles::need(root, &myfiles::plan(root, mine).map_err(Fail::Refused)?),
+        (false, false) => cudb::need(root, &cudb::plan(&cudb::read_drive(root), mine).map_err(Fail::Refused)?),
+    };
     let mut files = vec![];
     for &(src, dst) in list {
         let data = payload::get(src).map_err(|e| Fail::Damaged(e.to_string()))?;
@@ -191,10 +163,11 @@ pub fn install_all(root: &Path, free: u64, list: &[(&str, &str)], mine: &[crate:
         return Err(Fail::NoSpace { need: need + mine_need, free });
     }
     storage::copy_all(root, &files, progress).map_err(|e| Fail::Io(e.to_string()))?;
-    if plan.is_none() {
+    if mine.is_empty() {
         return Ok(0);
     }
-    match cudb::install(root, free - need, mine, progress) {
+    let r = if folder { myfiles::install(root, free - need, mine, progress) } else { cudb::install(root, free - need, mine, progress) };
+    match r {
         Ok(n) => Ok(n),
         Err(cudb::Fail::NoSpace { need, free }) => Err(Fail::NoSpace { need, free }),
         Err(cudb::Fail::Refused(e)) => Err(Fail::Refused(e)),

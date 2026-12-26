@@ -235,6 +235,54 @@ pub enum Event {
     Verified,
 }
 
+/// One USB command, tried up to 3 more times if the computer's side of it fails (Gone: the transfer broke, not the
+/// calc saying no). Illusionary's first clean Windows flash (0.5.0) had 7 single drops, each saved by one retry;
+/// without it each would have cut the write. If a write had in fact got through, the calc sees a bad packet and
+/// says so; that stops the job, which it would have anyway.
+pub fn usb_retry(what: &str, wait: Duration, once: &mut dyn FnMut() -> R<()>) -> R<()> {
+    const RETRIES: u32 = 3;
+    let first = match once() {
+        Err(Fail::Gone(first)) => first,
+        r => return r,
+    };
+    let mut r = Err(Fail::Gone(first.clone()));
+    for k in 1..=RETRIES {
+        std::thread::sleep(wait);
+        crate::log::line(&format!("{what}: retry {k}/{RETRIES}"));
+        r = once();
+        match &r {
+            Ok(()) => {
+                crate::log::line(&format!("{what}: retry {k} worked"));
+                return r;
+            }
+            Err(Fail::Gone(_)) if k < RETRIES => {}
+            Err(e) => {
+                crate::log::line(&format!("{what}: retry {k} failed ({e}); giving up, first: {first}"));
+                return r;
+            }
+        }
+    }
+    r
+}
+
+/// How long to go on trying to open the calc once it's back on USB.
+pub const REOPEN_WITHIN: Duration = Duration::from_secs(15);
+
+/// Opens the calc after it came back. In the middle of a write its flash is erased by now, so one failed open
+/// (the device node isn't ready, its permissions aren't set yet, another program is looking at the new disk) must
+/// not end the job.
+pub fn reopen<T>(within: Duration, every: Duration, open: &mut dyn FnMut() -> R<T>) -> R<T> {
+    let t0 = std::time::Instant::now();
+    loop {
+        match open() {
+            Ok(t) => return Ok(t),
+            Err(e) if t0.elapsed() >= within => return Err(e),
+            Err(e) => crate::log::line(&format!("reopen: {e}; trying again")),
+        }
+        std::thread::sleep(every);
+    }
+}
+
 // ------------------------------------------------------------ the sequence
 
 fn expect(tr: &mut dyn Transport, want: &[u8], what: &str) -> R<()> {
@@ -485,7 +533,11 @@ pub fn stage_write(tr: &mut dyn Transport, w: &Write, ev: &mut dyn FnMut(Event))
     }
     ev(Event::WriteStarted);
     write_region(tr, os, FLASH_ADDR, "OS", before, all, ev)?;
-    tr.write(&term_ok())?;
+    // The calc has the whole OS and has checked it. If the goodbye doesn't get through, that's still a good write,
+    // not a calc without an OS.
+    if let Err(e) = tr.write(&term_ok()) {
+        ev(Event::Status(format!("the write is complete and checked, but the calc didn't take the last packet ({e})")));
+    }
     ev(Event::Verified);
     Ok(())
 }
@@ -611,6 +663,8 @@ pub struct MockCalc {
     pub blind_58: Option<Vec<u8>>,
     /// CASIO's flasher is already running (left by an earlier try): 0A answers 15 "0406C".
     pub flasher_running: bool,
+    /// The cable comes out right after the calc has checked the OS: the last packet (18) fails.
+    pub gone_at_end: bool,
 }
 
 impl MockCalc {
@@ -634,6 +688,7 @@ impl MockCalc {
             regions: vec![],
             blind_58: None,
             flasher_running: false,
+            gone_at_end: false,
         }
     }
 
@@ -730,6 +785,7 @@ impl Transport for MockCalc {
                     self.ackq(false)
                 }
             }
+            (0x18, _) if self.gone_at_end && self.verified => return Err(Fail::Gone("mock: cable pulled".into())),
             (0x18, _) => {}
             (0x06, _) => {
                 if self.dump_num.is_none() {
