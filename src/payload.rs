@@ -30,6 +30,7 @@ const FILES: &[(&str, &[u8])] = &[
     zst!("ProtoMin.g3a"),
     zst!("os-2.20-stock-876.bin.patch"),
     zst!("os-2.00-stock-875.bin.patch"),
+    zst!("os-2.20-cu-875.bin.patch"),
     zst!("os-2.20-cu-876-storage.bin.patch"),
 ];
 
@@ -53,6 +54,10 @@ const SLICES: &[(&str, &str, usize)] = &[
 const DERIVED: &[(&str, &str, &str)] = &[
     ("os-2.20-stock-876.bin", "os-2.20-cu-876.bin", "os-2.20-stock-876.bin.patch"),
     ("os-2.00-stock-875.bin", "os-2.00-cu-875.bin", "os-2.00-stock-875.bin.patch"),
+    // FL74: the 02.20 images for a model 875 are the 876's with the model ID at 0xB5FE80 set to 875. CASIO's checksum
+    // doesn't cover it, and the calc's own ID is copied over it before any write.
+    ("os-2.20-cu-875.bin", "os-2.20-cu-876.bin", "os-2.20-cu-875.bin.patch"),
+    ("os-2.20-stock-875.bin", "os-2.20-cu-875.bin", "os-2.20-stock-876.bin.patch"),
     // The storage unlock: the jailbreak image with tools/make-storage-patch.py run on it (142 blocks, 119
     // of them files). tools/prove-storage.py compares it with the image tested on a calculator.
     ("os-2.20-cu-876-storage.bin", "os-2.20-cu-876.bin", "os-2.20-cu-876-storage.bin.patch"),
@@ -166,13 +171,39 @@ pub enum Kit {
     M876,
     /// Old display on 02.00.0202 / 02.00.2202. Patched stock 02.00 + the same clean menu.
     M875,
+    /// Old display on 02.10 or 02.20, where CASIO's own update took it: CASIO's 02.20, one image for every model (the
+    /// 876's with the ID of an 875), + the same hook and menu. It never goes back to 02.00. FL74 ran it on their 875:
+    /// jailbreak, menu, CG100+, DOOM, Restore, jailbreak again (0.5.12 and 0.5.14, 8 and 10 Dec 2026).
+    M875Os220,
 }
 
 impl Kit {
+    pub const ALL: [Kit; 3] = [Kit::M876, Kit::M875, Kit::M875Os220];
+    /// Which kit an image name (Event::Image) belongs to.
+    pub fn from_image(name: &str) -> Option<Kit> {
+        Kit::ALL.into_iter().find(|k| k.image() == name || k.stock_image() == Some(name) || k.storage_image() == Some(name))
+    }
+    /// For the helper's "done" line: model() alone can't tell the two 875 kits apart.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Kit::M876 => "876",
+            Kit::M875 => "875",
+            Kit::M875Os220 => "875-02.20",
+        }
+    }
+    /// Anything unknown is an 876, as before there were two kits for the 875.
+    pub fn from_tag(s: &str) -> Kit {
+        Kit::ALL.into_iter().find(|k| k.tag() == s).unwrap_or(Kit::M876)
+    }
+    /// The older screen: CG100+ is experimental there, and the storage stays 4.7 MB.
+    pub fn is_875(self) -> bool {
+        self != Kit::M876
+    }
     pub fn image(self) -> &'static str {
         match self {
             Kit::M876 => "os-2.20-cu-876.bin",
             Kit::M875 => "os-2.00-cu-875.bin",
+            Kit::M875Os220 => "os-2.20-cu-875.bin",
         }
     }
     /// CASIO's unmodified OS for this model, if one is proven byte for byte (tools/prove-stock.sh).
@@ -181,6 +212,8 @@ impl Kit {
         match self {
             Kit::M876 => Some("os-2.20-stock-876.bin"),
             Kit::M875 => Some("os-2.00-stock-875.bin"),
+            // CASIO's own 02.20 as its updater carries it, stamped 875 (size and CRC-32 compared, 8 Dec 2026, FL74).
+            Kit::M875Os220 => Some("os-2.20-stock-875.bin"),
         }
     }
     /// The jailbreak OS with 15 MB of storage. Only the 876's 02.20 has the patch.
@@ -198,24 +231,20 @@ impl Kit {
     pub fn model(self) -> &'static str {
         match self {
             Kit::M876 => "876",
-            Kit::M875 => "875",
+            Kit::M875 | Kit::M875Os220 => "875",
         }
     }
     pub fn menu_bin(self) -> &'static str {
         match self {
             Kit::M876 => "menu-876.bin",
-            Kit::M875 => "menu-875.bin",
+            Kit::M875 | Kit::M875Os220 => "menu-875.bin",
         }
     }
     pub fn os_label(self) -> &'static str {
         match self {
-            Kit::M876 => "02.20",
+            Kit::M876 | Kit::M875Os220 => "02.20",
             Kit::M875 => "02.00",
         }
-    }
-    /// Both kits carry the clean menu. Apps stay off on 875 until they've run on one.
-    pub fn apps_supported(self) -> bool {
-        self == Kit::M876
     }
 }
 
@@ -233,8 +262,9 @@ pub fn pick(model: &[u8], ver: Option<&str>) -> Result<Kit, String> {
         b"876" => Ok(Kit::M876),
         b"875" => match ver {
             Some(v) if v.starts_with("02.00.0202") || v.starts_with("02.00.2202") => Ok(Kit::M875),
-            // 02.10 on 875: a 02.10 image has never run on an 875 (CG100-KNOWLEDGE 23), so no.
-            Some(v) => Err(ask(format!("Model 875 on {v} isn't supported yet. Only 02.00.0202 and 02.00.2202 are."))),
+            // CASIO's updater takes an 875 on 02.10 to this same 02.20. A 02.10 image has never run on one: none is written.
+            Some(v) if ["02.10.0202", "02.10.2202", "02.20.0202", "02.20.2202"].iter().any(|x| v.starts_with(x)) => Ok(Kit::M875Os220),
+            Some(v) => Err(ask(format!("Model 875 on {v} isn't supported yet. Casio's own 02.00, 02.10 and 02.20 are."))),
             None => Err(ask("Model 875 didn't report its OS version, so it can't be checked.".into())),
         },
         b"877" => Err(ask("Model 877 isn't supported yet.".into())),
@@ -245,9 +275,15 @@ pub fn pick(model: &[u8], ver: Option<&str>) -> Result<Kit, String> {
 /// A model 875 that reports no OS version: its write was cut off, or an earlier try left the flasher running (which
 /// skips device info). `pick` alone would refuse it for good, and a cut-off 875 could never get an OS again. What the
 /// flasher finds in its flash decides instead: no OS that starts, or CASIO's 02.00.0000 (what 02.00.0202 and
-/// 02.00.2202 have there; the 02.00.0212 and 02.10 have other text). Anything else is still refused.
-pub fn pick_silent_875(no_os: bool, is_0200: bool) -> Result<Kit, String> {
-    if no_os || is_0200 { Ok(Kit::M875) } else { pick(b"875", None) }
+/// 02.00.2202 have there; the 02.00.0212 and 02.10 have other text), or its 02.20.0000. Anything else is still refused.
+pub fn pick_silent_875(no_os: bool, is_0200: bool, is_0220: bool) -> Result<Kit, String> {
+    if is_0220 {
+        Ok(Kit::M875Os220)
+    } else if no_os || is_0200 {
+        Ok(Kit::M875)
+    } else {
+        pick(b"875", None)
+    }
 }
 
 /// An add-in the Apps step can copy. Every file goes to the drive's root under its payload name.

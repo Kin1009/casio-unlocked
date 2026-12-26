@@ -12,7 +12,7 @@ fn hexsum(d: &[u8]) -> String {
 }
 
 /// Jailbreak images, then the stock images Restore writes. Same order as tools/py_packets.py.
-const IMAGES: [&str; 4] = ["os-2.00-cu-875.bin", "os-2.20-cu-876.bin", "os-2.00-stock-875.bin", "os-2.20-stock-876.bin"];
+const IMAGES: [&str; 6] = ["os-2.00-cu-875.bin", "os-2.20-cu-876.bin", "os-2.00-stock-875.bin", "os-2.20-stock-876.bin", "os-2.20-cu-875.bin", "os-2.20-stock-875.bin"];
 
 /// CASIO's OS checksum (CG100-KNOWLEDGE 18/19): (stored, computed).
 fn os_checksum(img: &[u8]) -> (u32, u32) {
@@ -57,13 +57,21 @@ pub fn run(capture: Option<&str>, dump_dir: Option<&str>) -> i32 {
         let (want, got) = os_checksum(&img);
         check(&format!("{name}: OS checksum {got:08X}"), want == got, String::new());
     }
-    for k in [Kit::M876, Kit::M875] {
+    // Model 875 on 02.20: the 876 kit's 02.20 images with only the model ID changed (FL74). It sits outside CASIO's
+    // checksum, and the calc's own ID replaces it before any write.
+    for (n875, n876) in [("os-2.20-cu-875.bin", "os-2.20-cu-876.bin"), ("os-2.20-stock-875.bin", "os-2.20-stock-876.bin")] {
+        let (a, b) = (payload::get(n875).expect("image"), payload::get(n876).expect("image"));
+        let id = ID_IN_IMAGE..ID_IN_IMAGE + 6;
+        let only_id = a.len() == b.len() && a.iter().zip(&b).enumerate().all(|(i, (x, y))| x == y || id.contains(&i));
+        check(&format!("{n875}: = {n876} but model ID 875"), only_id && &a[ID_IN_IMAGE..ID_IN_IMAGE + 3] == b"875", String::new());
+    }
+    for k in Kit::ALL {
         let (jb, st) = (payload::get(k.image()).unwrap(), payload::get(k.stock_image().unwrap()).unwrap());
         let diff: Vec<usize> = (0..OS_END).filter(|&i| jb[i] != st[i]).collect();
         // What cu-loader's tools/make-os.py changes, and nothing else: the hook in the start-up, its code at 0xB00000 and
         // 0xB01000, the words that point SHIFT AC and Auto Power Off there, and for the straight start the word before the
         // first screen, the fill byte at waking, the busy circle's one byte and the start-up's clearing loop.
-        let sites: [(usize, usize); 7] = if k == Kit::M876 {
+        let sites: [(usize, usize); 7] = if k != Kit::M875 {
             [(0x3A468C, 12), (0x22D444, 4), (0x29C7F0, 4), (0x3A400C, 4), (0x7464F, 1), (0x72C893, 1), (0x2B5ABC, 16)]
         } else {
             [(0x33F690, 12), (0x1D295C, 4), (0x238B2C, 4), (0x33F038, 4), (0x73D57, 1), (0x6B50A7, 1), (0x251DF4, 16)]
@@ -176,7 +184,7 @@ pub fn run(capture: Option<&str>, dump_dir: Option<&str>) -> i32 {
         check(&format!("job: 875 on {} -> 02.00 875 image", String::from_utf8_lossy(v)),
               msgs.last() == Some(&Msg::Done(Action::Jailbreak, Kit::M875)) && &m.flash[ID_IN_IMAGE..ID_IN_IMAGE + 6] == b"875\0\0U", String::new());
     }
-    for (model, v) in [(b"875\0\0U", &b"02.10.0202"[..]), (b"875\0\0U", b"02.00.0212"), (b"877\0\0U", b"02.00.0202"), (b"XYZ\0\0U", b"02.00.0202")] {
+    for (model, v) in [(b"875\0\0U", &b"02.92.2202"[..]), (b"875\0\0U", b"02.00.0212"), (b"877\0\0U", b"02.00.0202"), (b"XYZ\0\0U", b"02.00.0202")] {
         let mut m = calc(model, v);
         let msgs = collect(&mut m);
         let refused = matches!(msgs.last(), Some(Msg::Failed(Why::Refused, _)));
@@ -210,7 +218,19 @@ pub fn run(capture: Option<&str>, dump_dir: Option<&str>) -> i32 {
         b[ID_IN_BOOT..ID_IN_BOOT + 6].copy_from_slice(id);
         flash[..OS_START] == b[..]
     };
-    for (kit, id, ver) in [(Kit::M876, &b"876\0\0\xAA"[..], &b"02.20.0202"[..]), (Kit::M875, b"875\0\0U", b"02.00.0202")] {
+    for v in [&b"02.20.2202"[..], b"02.20.0202", b"02.10.2202", b"02.10.0202"] {
+        // Where CASIO's update took it, or would: its 02.20 + hook, never back to 02.00. The calc's ID differs from the
+        // image's on purpose: the calc's own ID must be what lands.
+        let (id, v8) = (b"875\0\0\xAA", String::from_utf8_lossy(v));
+        let mut m = calc(id, v);
+        let msgs = collect(&mut m);
+        let img876 = payload::get(Kit::M876.image()).unwrap();
+        check(&format!("job: 875 on {v8} -> 02.20 with the calc's ID, not 02.00"), msgs.last() == Some(&Msg::Done(Action::Jailbreak, Kit::M875Os220)) && exact(&m.flash, &img876, id) && m.verified && boot_untouched(&m.flash, id), format!("{:?}", msgs.last()));
+        check(&format!("job: 875 on {v8}: helper lines round trip"), msgs.iter().all(|x| Msg::parse(&x.line()).as_ref() == Some(x)), String::new());
+    }
+    let kits_ok = Kit::ALL.iter().all(|&k| Kit::from_image(k.image()) == Some(k) && Kit::from_image(k.stock_image().unwrap()) == Some(k) && k.storage_image().is_none_or(|n| Kit::from_image(n) == Some(k)) && Kit::from_tag(k.tag()) == k);
+    check("kit: told apart by image name and helper tag", kits_ok, String::new());
+    for (kit, id, ver) in [(Kit::M876, &b"876\0\0\xAA"[..], &b"02.20.0202"[..]), (Kit::M875, b"875\0\0U", b"02.00.0202"), (Kit::M875Os220, b"875\0\0U", b"02.20.2202")] {
         let tag = format!("{} on {}", kit.model(), String::from_utf8_lossy(ver));
         let (jb, st) = (payload::get(kit.image()).unwrap(), payload::get(kit.stock_image().unwrap()).unwrap());
         // jailbreak, then restore, then jailbreak again, on one mock calc (the hardware test order)
@@ -236,7 +256,7 @@ pub fn run(capture: Option<&str>, dump_dir: Option<&str>) -> i32 {
         let msgs = collect_as(&mut m, Action::Restore);
         check("restore: 876 on 02.00.0212 -> stock 02.20", msgs.last() == Some(&Msg::Done(Action::Restore, Kit::M876)), String::new());
     }
-    for (model, v) in [(b"875\0\0U", &b"02.10.0202"[..]), (b"875\0\0U", b"02.00.0212"), (b"877\0\0U", b"02.00.0202"), (b"XYZ\0\0U", b"02.00.0202")] {
+    for (model, v) in [(b"875\0\0U", &b"02.92.2202"[..]), (b"875\0\0U", b"02.00.0212"), (b"877\0\0U", b"02.00.0202"), (b"XYZ\0\0U", b"02.00.0202")] {
         let mut m = calc(model, v);
         let msgs = collect_as(&mut m, Action::Restore);
         let refused = matches!(msgs.last(), Some(Msg::Failed(Why::Refused, s)) if s.contains("bugs channel"));
@@ -250,7 +270,7 @@ pub fn run(capture: Option<&str>, dump_dir: Option<&str>) -> i32 {
         let cut = matches!(msgs.last(), Some(Msg::Failed(Why::CutOff, s)) if s.starts_with("36%"));
         check("restore: cable pulled mid-write -> cut off at 36%", cut, format!("{:?}", msgs.last()));
     }
-    check("restore: no unproven image is offered", [Kit::M876, Kit::M875].iter().all(|k| k.image_for(Action::Restore).is_ok_and(|n| n.contains("stock"))), String::new());
+    check("restore: no unproven image is offered", Kit::ALL.iter().all(|k| k.image_for(Action::Restore).is_ok_and(|n| n.contains("stock"))), String::new());
 
     storage_checks(&mut check);
     safety_checks(&mut check);
@@ -310,7 +330,7 @@ fn storage_checks(check: &mut dyn FnMut(&str, bool, String)) {
     let diff: Vec<usize> = (0..OS_END).filter(|&i| jb[i] != big[i]).collect();
     check("storage: image is our jailbreak + the storage patch", diff.len() == 67 + diff.iter().filter(|i| (0xB5FFF8..0xB5FFFC).contains(*i)).count(), format!("{} bytes", diff.len()));
     check("storage: config bytes: jailbreak and CASIO stock, storage image big", layout::config_of(&jb) == Some(Layout::Stock) && layout::config_of(&stock) == Some(Layout::Stock) && layout::config_of(&big) == Some(Layout::Big), String::new());
-    check("storage: only model 876 has the image", Kit::M875.storage_image().is_none(), String::new());
+    check("storage: only model 876 has the image", Kit::ALL.iter().all(|k| k.storage_image().is_none() == k.is_875()), String::new());
 
     // --- the layout from the drive's size
     let sizes = [(STOCK_BYTES, Layout::Stock), (BIG_BYTES, Layout::Big), (13_123_584, Layout::Other), (14_131_200, Layout::Other), (8_800_000, Layout::Other), (4_766_208, Layout::Stock), (16_100_000, Layout::Other), (0, Layout::Other)];
@@ -567,6 +587,14 @@ fn safety_checks(check: &mut dyn FnMut(&str, bool, String)) {
         m.flasher_running = true; // device info is skipped: no version
         m
     };
+    // The same calculator with CASIO's 02.20, where its storage setting is somewhere else.
+    let calc_220 = |running: bool| {
+        let mut f = calc(b"02.20.0000").flash;
+        f[OS_START..OS_END].copy_from_slice(&payload::get(Kit::M875Os220.stock_image().unwrap()).unwrap()[OS_START..OS_END]);
+        let mut m = MockCalc::new(f, b"02.20.2202", &[1, 777]);
+        m.flasher_running = running;
+        m
+    };
     let go = |m: &mut MockCalc, a: Action, storage: bool| {
         let mut msgs = vec![];
         job::flash(m, Job { storage, ..Job::plain(a) }, true, &mut |x| msgs.push(x));
@@ -591,7 +619,9 @@ fn safety_checks(check: &mut dyn FnMut(&str, bool, String)) {
     let mut m = calc(b"02.00.0000");
     let msgs = go(&mut m, Action::Jailbreak, true);
     check("875: a first try left the flasher running, 02.00.0000 in flash: goes on", msgs.last() == Some(&Msg::Done(Action::Jailbreak, Kit::M875)), format!("{:?}", msgs.last()));
-    for v in [b"02.10.0000", b"02.00.0010", b"02.20.0000"] {
+    let msgs = go(&mut calc_220(true), Action::Jailbreak, true);
+    check("875: the same with 02.20.0000 in flash: goes on, with 02.20", msgs.last() == Some(&Msg::Done(Action::Jailbreak, Kit::M875Os220)), format!("{:?}", msgs.last()));
+    for v in [b"02.10.0000", b"02.00.0010", b"02.92.0000"] {
         let mut m = calc(v);
         let msgs = go(&mut m, Action::Jailbreak, true);
         check(&format!("875: no version, {} in flash: refused, nothing written", String::from_utf8_lossy(v)), matches!(msgs.last(), Some(Msg::Failed(Why::Refused, _))) && !m.has_wr(), String::new());
@@ -601,7 +631,7 @@ fn safety_checks(check: &mut dyn FnMut(&str, bool, String)) {
     let msgs = go(&mut m, Action::Jailbreak, true);
     check("875: no version and a flasher that can't say: refused, nothing written", matches!(msgs.last(), Some(Msg::Failed(Why::Refused, _))) && !m.has_wr(), String::new());
 
-    // --- Get CG100+ on an 875: refused while its own OS works, before anything is written; with no OS it gets one
+    // --- Get CG100+ on an 875 (experimental since 26 Dec): the OS with the storage as it is, on 02.00 and on 02.20
     let plus = |m: &mut MockCalc| {
         let mut msgs = vec![];
         job::flash(m, Job { storage: true, plus: true, ..Job::plain(Action::Jailbreak) }, true, &mut |x| msgs.push(x));
@@ -610,7 +640,10 @@ fn safety_checks(check: &mut dyn FnMut(&str, bool, String)) {
     let mut m = calc(b"02.00.0000");
     m.flasher_running = false;
     let r = plus(&mut m);
-    check("875: Get CG100+: told before anything is written", r == Some(Msg::Failed(Why::Refused, job::NO_PLUS_875.into())) && !m.has_wr(), format!("{r:?}"));
+    check("875: Get CG100+: its OS, the storage stays", r == Some(Msg::Done(Action::Jailbreak, Kit::M875)) && m.regions == [OS], format!("{r:?} {:?}", m.regions));
+    let mut m = calc_220(false);
+    let r = plus(&mut m);
+    check("875 on 02.20: Get CG100+: 02.20, the storage stays 4.7 MB", r == Some(Msg::Done(Action::Jailbreak, Kit::M875Os220)) && m.regions == [OS], format!("{r:?} {:?}", m.regions));
     let mut m = calc(b"02.00.0000");
     m.flash[OS_START..OS_START + 0x40_0000].fill(0xFF);
     let r = plus(&mut m);
@@ -619,7 +652,7 @@ fn safety_checks(check: &mut dyn FnMut(&str, bool, String)) {
     check("storage: helper argument carries \"for CG100+\"", j.arg() == "jailbreak+storage,plus" && Job::from_arg(&j.arg()) == Some(j), j.arg());
 
     // --- an 875 whose storage another build made 15 MB
-    check("875: our images have CASIO's storage config", [Kit::M875.image(), Kit::M875.stock_image().unwrap()].iter().all(|n| layout::config_of(&payload::get(n).unwrap()) == Some(Layout::Stock)), String::new());
+    check("875: our images have CASIO's storage config", [Kit::M875, Kit::M875Os220].iter().flat_map(|k| [k.image(), k.stock_image().unwrap()]).collect::<Vec<_>>().iter().all(|n| layout::config_of(&payload::get(n).unwrap()) == Some(Layout::Stock)), String::new());
     for running in [false, true] {
         let mut m = calc(b"02.00.0000");
         m.flash[0x34_9EAA..0x34_9EB4].copy_from_slice(&[0xE1, 0x47, 0xE2, 0x77, 0x55, 0x43, 0x15, 0x72, 0x41, 0x00]);

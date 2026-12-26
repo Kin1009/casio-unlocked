@@ -602,11 +602,6 @@ impl Installer {
                 flash(self, Why::Before, WHY);
             }
             "refused" => flash(self, Why::Refused, &crate::payload::pick(b"875", Some("02.10.0202")).unwrap_err()),
-            "875" => flash(self, Why::Refused, crate::job::NO_PLUS_875),
-            "875-plus" => {
-                self.step = Step::Plus;
-                self.error = Some(plus::met_875());
-            }
             "read" | "read-mount" | "computer" => {
                 self.enter_files(false);
                 self.on_copy(save_failed(match d {
@@ -979,7 +974,7 @@ impl Installer {
                 self.model = Some(m);
             }
             Msg::Ev(Event::Image(i)) => {
-                self.kit = Some(if i.contains("875") { Kit::M875 } else { Kit::M876 });
+                self.kit = Some(Kit::from_image(&i).unwrap_or(Kit::M876));
                 self.big_image = Some(i.as_str()) == Kit::M876.storage_image();
             }
             Msg::Ev(Event::WipeStarted) => (self.writing, self.wiping) = (true, true),
@@ -1614,9 +1609,7 @@ impl Installer {
             (self.look.as_ref()?.menu == Menu::Old)
                 .then_some("Apps are off: this calculator has model 875's old add-in menu, where CG100+ and DOOM crash.")
         } else {
-            self.kit
-                .filter(|k| !k.apps_supported())
-                .map(|_| "Apps are off for model 875 until they've been tested on one.")
+            None
         }
     }
 
@@ -2722,9 +2715,10 @@ impl Installer {
         }
         match self.step {
             Step::Connect => self.home_notes(cx),
-            Step::Done => vec![self.discord_line(cx)],
+            Step::Done => self.note_875().filter(|_| self.plus_done.is_some()).into_iter().chain([self.discord_line(cx)]).collect(),
             Step::More => self.address(cx).into_iter().collect(),
             Step::Plus if !self.go => self.ticks_notes(),
+            Step::Plus => self.note_875().into_iter().collect(),
             Step::MyFiles => self.files_notes(),
             Step::Apps if self.apps_only || self.drive.is_some() => {
                 let (line, warn) = self.space_line();

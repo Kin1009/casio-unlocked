@@ -27,8 +27,9 @@ x64 and Linux x86_64), with a [GPUI](https://www.gpui.rs) window. It does this:
 If a flash stops before anything is written (on Windows usually error 55, a calculator still settling on USB),
 the app waits and tries again by itself, up to 3 more times. It never retries once the write has started.
 
-**Supported:** model 876 on any OS version, and model 875 on 02.00.0202 or 02.00.2202. Other models and versions
-are refused before anything is written. Apps are off on model 875 until they've been tested on one.
+**Supported:** model 876 on any OS version. Model 875 (the older screen) on CASIO's OS 02.00, 02.10 or 02.20 is
+**experimental**: CG100+ runs on it, but expect bugs, and its storage stays 4.7 MB. Other models and versions are refused
+before anything is written.
 
 ## Questions
 

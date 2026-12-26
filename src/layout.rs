@@ -169,9 +169,14 @@ pub fn probe(tr: &mut dyn Transport, boot: &[u8]) -> R<Found> {
     Ok(Found::Runs(Layout::Stock))
 }
 
-/// Is the OS in flash CASIO's 02.00.0000? Only asked when the flasher's answers can be trusted (`probe` said Runs).
+/// Is the OS in flash CASIO's 02.00.0000, or its 02.20.0000? Only asked when the flasher's answers can be trusted
+/// (`probe` said Runs).
 pub fn is_0200(tr: &mut dyn Transport) -> R<bool> {
     Probe(tr).is(OS_HEAD + 0x20, V0200)
+}
+
+pub fn is_0220(tr: &mut dyn Transport) -> R<bool> {
+    Probe(tr).is(OS_HEAD + 0x20, b"02.20.0000")
 }
 
 /// What the app knows besides: the drive it saw in USB Flash mode, and whether its files are all saved.

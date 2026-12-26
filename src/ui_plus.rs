@@ -23,7 +23,7 @@ impl Installer {
 
     /// After the OS write (and the files): CG100+ goes on by itself, or the Apps step for the menu alone.
     pub(super) fn after_write(&mut self) -> Step {
-        if self.flow && self.kit.is_none_or(|k| k.apps_supported()) {
+        if self.flow {
             self.go = true;
             Step::Plus
         } else {
@@ -230,13 +230,8 @@ impl Installer {
 
     fn copy_plus(&mut self, plan: Plan, cx: &mut Context<Self>) {
         let Some(drive) = self.drive.clone() else { return };
-        // (26 Dec: refused at the OS step, then CG100+ put on after a restart of the app. An 875 always has the 4.7 MB storage.)
-        if !self.on_big() && cgplus::last_is_875(&cgplus::cache_dir()) {
-            log::line("cg100+: not copied, the last calculator was a model 875");
-            self.go = false;
-            self.error = Some(met_875());
-            cx.notify();
-            return;
+        if self.is_875() {
+            log::line("cg100+: onto a model 875 (experimental)");
         }
         log::line(&format!("cg100+ {}: {} files, {} to remove, {} B more", self.list.version, plan.want.len(), plan.remove.len(), plan.more));
         let (tx, rx) = channel();
@@ -389,7 +384,7 @@ impl Installer {
             }
             Home::OldMenu => (
                 "This calculator has an old add-in menu.".into(),
-                "It's from the first kit for model 875, and CG100+ crashes under it. CG100+ hasn't been tested on a model 875 yet.".into(),
+                "It's from the first kit for model 875, and CG100+ crashes under it.\n>Unplug the cable, plug it back in and choose OS Update: writing the OS once more brings the new menu, and then CG100+ can go on.".into(),
             ),
         };
         (h, b, None)
@@ -456,10 +451,23 @@ impl Installer {
         news.into_iter().chain(model).chain(net.map(|t| small(t.replace("It's the newest", &format!("{} is the newest CG100+", self.list.version))))).chain(self.fetched_line()).chain(self.self_up_line(cx)).collect()
     }
 
-    /// Said where CG100+ or games are offered and this may be a model 875, which gets the add-in menu alone.
+    /// The older screen, as the OS step said it; or, after a restart of the app, the last calculator that was met.
+    pub(super) fn is_875(&self) -> bool {
+        self.kit.map_or(!self.on_big() && cgplus::last_is_875(&cgplus::cache_dir()), |k| k.is_875())
+    }
+
+    /// Said while CG100+ goes onto a model 875, and when it is on.
+    pub(super) fn note_875(&self) -> Option<gpui::Div> {
+        self.is_875().then(|| {
+            small("Model 875: CG100+ is experimental on it. It runs, but expect bugs, and tell us about them on Discord. The storage stays 4.7 MB. If the screen stays dark after ON, hold DEL and press ON: Casio's HOME opens.")
+                .text_color(white())
+        })
+    }
+
+    /// Said where CG100+ or games are offered and this may be a model 875.
     pub(super) fn maybe_875(&self) -> Option<gpui::Div> {
         self.look.as_ref().filter(|l| l.menu == Menu::Ok && !l.big && l.plus.core.is_none())?;
-        Some(small("Only for model 876. If SETTINGS, System, Version says 02.00.0202 or 02.00.2202, yours is a model 875: leave it with the add-in menu alone.").text_color(white()))
+        Some(small("A model 875 (the older screen; SETTINGS, System, Version says 02.00.0202 or ends in 2202)? CG100+ is experimental on it: expect bugs.").text_color(white()))
     }
 
     /// A page of its own, from the first screen or from More.
@@ -575,7 +583,7 @@ impl Installer {
     /// Under the page's words: what goes, what it takes and leaves, or what stands in the way.
     pub(super) fn ticks_notes(&self) -> Vec<gpui::Div> {
         let (line, warn) = self.room_line();
-        self.going_line().map(small).into_iter().chain([small(line).when(warn, |d| d.text_color(rgb(RED)))]).collect()
+        self.going_line().map(small).into_iter().chain([small(line).when(warn, |d| d.text_color(rgb(RED)))]).chain(self.note_875()).collect()
     }
 
 
@@ -897,6 +905,11 @@ impl Installer {
                 self.look.as_mut().expect("a drive").free = 60_000;
             }
             "plus-updating" => (self.step, self.go, self.copying, self.progress) = (Step::Plus, true, true, 0.6),
+            "plus-small-875" => (self.flow, self.flow_written, self.step, self.kit) = (true, true, Step::Plus, Some(Kit::M875)),
+            "plus-wait-875" => {
+                self.flow = true;
+                self.on_flash(Msg::Done(Action::Jailbreak, Kit::M875));
+            }
             "plus-wait" | "plus-copying" => {
                 self.flow = true;
                 self.on_flash(Msg::Done(Action::Jailbreak, Kit::M876));
@@ -911,6 +924,10 @@ impl Installer {
             "plus-done" => {
                 (self.flow, self.flow_written, self.step, self.big_image, self.kit) = (true, true, Step::Done, true, Some(Kit::M876));
                 self.kept = Some("/home/you/Documents/Casio Unlocked/Calculator files 2026-12-24 10-04".into());
+                self.plus_done = Some(self.list.version.clone());
+            }
+            "plus-done-875" => {
+                (self.flow, self.flow_written, self.step, self.kit) = (true, true, Step::Done, Some(Kit::M875));
                 self.plus_done = Some(self.list.version.clone());
             }
             "plus-updated" => (self.step, self.plus_done) = (Step::Done, Some(self.list.version.clone())),
@@ -1044,12 +1061,4 @@ fn plus_job(drive: Drive, plan: Option<Plan>, tx: std::sync::mpsc::Sender<CopyMs
         return fail("Couldn't eject.", format!("CG100+ is on the calculator.\n>Close any window showing its files, then press Eject. Keep the cable in until then.\n~({e})"), true);
     }
     let _ = tx.send(CopyMsg::Done);
-}
-
-/// What stands there when CG100+ is asked for and the last calculator was an 875
-pub(crate) fn met_875() -> (String, String) {
-    (
-        "Not for model 875.".into(),
-        "The calculator this computer met last is a model 875 (the older screen), and CG100+ hasn't been tested on one yet. Nothing was copied.\n>Another calculator, a model 876? Put it in OS Update mode and press Jailbreak once: the app then knows it.".into(),
-    )
 }

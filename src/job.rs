@@ -62,9 +62,6 @@ impl Job {
     }
 }
 
-/// Said before anything is written, so nobody waits for an OS that brings them no CG100+.
-pub const NO_PLUS_875: &str = "This calculator is a model 875 (the older screen), and CG100+ hasn't been tested on one yet. Nothing was written. Games and apps can still put the add-in menu on it.";
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Why {
     /// Not in OS Update mode (e.g. USB Flash mode).
@@ -138,7 +135,7 @@ impl Msg {
             Msg::Ev(Event::WriteStarted) => "write".into(),
             Msg::Ev(Event::Progress(n, t)) => format!("progress {n} {t}"),
             Msg::Ev(Event::Verified) => "verified".into(),
-            Msg::Done(a, k) => format!("done {} {}", k.model(), a.tag()),
+            Msg::Done(a, k) => format!("done {} {}", k.tag(), a.tag()),
             Msg::Failed(w, s) => format!("failed {} {}", w.tag(), clean(s)),
         }
     }
@@ -159,7 +156,7 @@ impl Msg {
             "verified" => Msg::Ev(Event::Verified),
             "done" => {
                 let (k, a) = rest.split_once(' ')?;
-                Msg::Done(Action::from_tag(a)?, if k == "875" { Kit::M875 } else { Kit::M876 })
+                Msg::Done(Action::from_tag(a)?, Kit::from_tag(k))
             }
             "failed" => {
                 let (w, s) = rest.split_once(' ').unwrap_or((rest, ""));
@@ -189,14 +186,12 @@ pub fn prepare(
         Some(k) => k,
         None => {
             let is_0200 = matches!(found, Found::Runs(_)) && layout::is_0200(tr)?;
-            let k = payload::pick_silent_875(matches!(found, Found::NoOs(_)), is_0200).map_err(Fail::Refused)?;
-            ev(Event::Status(format!("the 875 reported no version; its flash says {}", if is_0200 { "02.00.0000" } else { "no OS" })));
+            let is_0220 = matches!(found, Found::Runs(_)) && !is_0200 && layout::is_0220(tr)?;
+            let k = payload::pick_silent_875(matches!(found, Found::NoOs(_)), is_0200, is_0220).map_err(Fail::Refused)?;
+            ev(Event::Status(format!("the 875 reported no version; its flash says {}", if is_0200 { "02.00.0000" } else if is_0220 { "02.20.0000" } else { "no OS" })));
             k
         }
     };
-    if job.plus && !k.apps_supported() && !matches!(found, Found::NoOs(_)) {
-        return Err(Fail::Refused(NO_PLUS_875.into()));
-    }
     // No version: the calc skipped device info (the flasher was running already) or has no OS any more.
     let on_220 = ver.map_or(found != Found::Unknown, |v| v.starts_with("02.20")) || matches!(found, Found::NoOs(_));
     let job = plain_unless_220(job, k, on_220, ev);
@@ -209,13 +204,13 @@ pub fn prepare(
     let wipe = match found {
         // 15 MB storage on an 875 comes from another build. Blanking an 875 has never been done from here, and an OS
         // that can't read the storage would lose the files: hands off as long as the calculator works.
-        Found::Runs(l) if k == Kit::M875 && l != Layout::Stock => {
+        Found::Runs(l) if k.is_875() && l != Layout::Stock => {
             return Err(Fail::Refused(
                 "This model 875 has bigger storage from another build, which this app's OS can't read: its files would be lost. Nothing was written. Use the app that made the storage bigger.".into(),
             ));
         }
         // No OS either: an OS that asks to initialize the storage is better than none. The files are left alone.
-        Found::NoOs(Data::Big) if k == Kit::M875 => {
+        Found::NoOs(Data::Big) if k.is_875() => {
             ev(Event::Status("no OS on the 875, and bigger storage from another build: writing only the OS, which will ask to initialize the storage".into()));
             false
         }
