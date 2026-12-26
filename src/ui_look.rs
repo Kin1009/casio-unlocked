@@ -291,8 +291,27 @@ fn left_words(s: f32) -> String {
     match s {
         s if s < 50. => "Less than a minute left".into(),
         s if s < 90. => "About a minute left".into(),
-        s => format!("About {} minutes left", (s / 60.).ceil() as u32),
+        s => format!("About {} minutes left", (s / 60.).round() as u32),
     }
+}
+
+/// Seconds left at `p` of the bar, `t` seconds after it was at `p0`. `guess`: what the whole bar should take. The start is
+/// often several times slower than the rest ("30 minutes", then 6), so this calculator's own speed counts bit by bit, and
+/// alone only after a fifth of the bar.
+pub(crate) fn seconds_left(guess: Option<f32>, t: f32, p0: f32, p: f32) -> Option<f32> {
+    if p >= 1. {
+        return None;
+    }
+    let got = p - p0;
+    let seen = (t > 5. && got > 0.02).then(|| t / got);
+    let whole = match (guess, seen) {
+        (Some(g), Some(s)) => {
+            let own = (got / 0.2).min(1.);
+            g * (1. - own) + s * own
+        }
+        (g, s) => s.or(g)?,
+    };
+    Some(whole * (1. - p))
 }
 
 impl Installer {
@@ -468,22 +487,21 @@ impl Installer {
         }))
     }
 
-    /// How long is left, from how fast it went so far; None while that says nothing yet.
+    /// How long is left; None while nothing says it yet.
     fn time_left(&mut self, p: f32) -> Option<String> {
         if self.demo {
             return Some(left_words((1. - p) * if self.flashing { 480. } else { 60. }));
         }
-        // (another job, or the same one from the start)
-        let job = (self.step as u8, self.wiping, self.getting.is_some());
+        // Timed from the start again: another job, or the same one after an error (the bar went back).
+        let job = (self.step as u8, self.getting.is_some());
         let (t0, p0) = match self.pace {
-            Some((j, t, p0)) if j == job && p >= p0 => (t, p0),
-            _ => {
-                self.pace = Some((job, Instant::now(), p));
-                return None;
-            }
+            Some((j, t, p0, last)) if j == job && p >= last => (t, p0),
+            _ => (Instant::now(), p),
         };
-        let (t, got) = (t0.elapsed().as_secs_f32(), p - p0);
-        (t > 5. && got > 0.02 && p < 1.).then(|| left_words(t / got * (1. - p)))
+        self.pace = Some((job, t0, p0, p));
+        // A download goes as fast as the internet does: nothing is known before.
+        let guess = self.guess.filter(|_| self.getting.is_none());
+        seconds_left(guess, t0.elapsed().as_secs_f32(), p0, p).map(left_words)
     }
 
     /// A body is paragraphs. "!" in front: a warning, with the battery beside it. ">": what to do now, after an error.
@@ -625,6 +643,9 @@ impl Installer {
     }
 
     fn progress(&mut self, p: f32) -> gpui::Div {
+        if p <= 0. {
+            (self.pace, self.guess) = (None, None);
+        }
         let left = if p > 0. { self.time_left(p) } else { None };
         let first = match (self.flashing && self.writing, self.getting.is_some()) {
             (true, _) => "It takes 3 to 8 minutes",

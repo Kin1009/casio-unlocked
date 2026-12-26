@@ -18,6 +18,7 @@ use crate::payload::{APPS, Action, Kit, Menu};
 use crate::proto::Event;
 use crate::storage::{self, Drive};
 use crate::update::{self, Latest};
+pub(crate) use look::seconds_left;
 use gpui::{
     App, Application, Bounds, ClickEvent, ExternalPaths, Context, FocusHandle, FontWeight, Hsla, Image, ImageFormat, KeyDownEvent, SharedString,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, img, prelude::*, px, relative, rgb, size,
@@ -81,6 +82,8 @@ const TO_FLASH: &str = "Press HOME on the calculator to leave CG100+, unplug the
 
 enum CopyMsg {
     Progress(usize, usize),
+    /// Seconds the whole bar should take, from what real calculators took.
+    Took(f32),
     /// My files: this many of the person's own files went into \CUDB\.
     MyFiles(usize),
     /// Save files: all of them are on this computer, checked.
@@ -240,7 +243,10 @@ struct Installer {
     font: SharedString,
     pics: look::Pics,
     /// Since when, and from where, the job on screen runs: for the time left.
-    pace: Option<((u8, bool, bool), std::time::Instant, f32)>,
+    /// The bar being timed: which job, since when, from where, and where it was last.
+    pace: Option<((u8, bool), std::time::Instant, f32, f32)>,
+    /// Seconds the whole bar should take, before this calculator's own speed says more.
+    guess: Option<f32>,
     /// The page was opened from More: Back goes there.
     from_more: bool,
     /// How high the list of files is on screen.
@@ -330,6 +336,7 @@ impl Installer {
             font: pick_font(cx),
             pics: Default::default(),
             pace: None,
+            guess: None,
             from_more: false,
             list_h: 200.,
             more: false,
@@ -596,6 +603,10 @@ impl Installer {
             }
             "refused" => flash(self, Why::Refused, &crate::payload::pick(b"875", Some("02.10.0202")).unwrap_err()),
             "875" => flash(self, Why::Refused, crate::job::NO_PLUS_875),
+            "875-plus" => {
+                self.step = Step::Plus;
+                self.error = Some(plus::met_875());
+            }
             "read" | "read-mount" | "computer" => {
                 self.enter_files(false);
                 self.on_copy(save_failed(match d {
@@ -963,14 +974,21 @@ impl Installer {
         }
         match m {
             Msg::Ev(Event::Version(v)) => self.version = Some(v),
-            Msg::Ev(Event::Model(m)) => self.model = Some(m),
+            Msg::Ev(Event::Model(m)) => {
+                crate::cgplus::keep_model(&crate::cgplus::cache_dir(), &m);
+                self.model = Some(m);
+            }
             Msg::Ev(Event::Image(i)) => {
                 self.kit = Some(if i.contains("875") { Kit::M875 } else { Kit::M876 });
                 self.big_image = Some(i.as_str()) == Kit::M876.storage_image();
             }
             Msg::Ev(Event::WipeStarted) => (self.writing, self.wiping) = (true, true),
             Msg::Ev(Event::WriteStarted) => (self.writing, self.wiping) = (true, false),
-            Msg::Ev(Event::Progress(n, t)) => self.progress = n as f32 / t as f32,
+            Msg::Ev(Event::Progress(n, t)) => {
+                self.progress = n as f32 / t as f32;
+                // 58 ms a packet: 67 writes in the install logs, Dec 2026 (the OS 3 minutes, the storage 4 and a half).
+                self.guess = Some(t as f32 * 0.058);
+            }
             Msg::Ev(_) => {}
             Msg::Done(a, k) => {
                 log::send(&format!("{} done", a.tag()), false);
@@ -1048,6 +1066,7 @@ impl Installer {
     fn on_copy(&mut self, m: CopyMsg) {
         match m {
             CopyMsg::Progress(n, t) => self.progress = n as f32 / t as f32,
+            CopyMsg::Took(s) => self.guess = Some(s),
             CopyMsg::Saved(s) => {
                 log::line(&format!("files saved: {} files, {} bytes", s.count(), files::need(&s.list)));
                 self.copying = false;

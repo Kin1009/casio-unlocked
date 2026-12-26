@@ -385,6 +385,15 @@ pub fn cache_dir() -> PathBuf {
     base.unwrap_or_else(std::env::temp_dir).join(if cfg!(windows) { "Casio Unlocked" } else { "casio-unlocked" })
 }
 
+/// The model the last OS step met, kept over a restart of the app: over the storage cable an 875 can't be told from an 876.
+pub fn keep_model(dir: &Path, m: &str) {
+    let _ = fs::create_dir_all(dir).and_then(|_| fs::write(dir.join("model.txt"), m));
+}
+
+pub fn last_is_875(dir: &Path) -> bool {
+    fs::read(dir.join("model.txt")).is_ok_and(|m| m.starts_with(b"875"))
+}
+
 /// The newest list there is: the net's or the kept one, unless the app itself holds a later CG100+.
 pub fn best(app: List, other: Option<List>) -> List {
     match other {
@@ -678,8 +687,11 @@ pub fn picks(list: &List, on: &OnCalc, big: bool, room: u64) -> Ticks {
             }
         };
     }
-    if on.fresh() {
-        for i in (0..rows.len()).filter(|i| !rows[*i].subject && list.row_offered(&rows[*i], big) && list.parts[rows[*i].parts[0]].on) {
+    // The list's defaults: all of them on a new calculator, else those it has not been offered yet.
+    let new = new_rows(list, on, big);
+    if on.fresh() || !new.is_empty() {
+        let usual: Vec<usize> = (0..rows.len()).filter(|i| !rows[*i].subject && !t.on[*i] && (on.fresh() || new.contains(i)) && list.row_offered(&rows[*i], big) && list.parts[rows[*i].parts[0]].on).collect();
+        for i in usual {
             t.on[i] = true;
             t.on[i] = list.takes(&t, big) <= room;
         }
@@ -687,10 +699,19 @@ pub fn picks(list: &List, on: &OnCalc, big: bool, room: u64) -> Ticks {
     t
 }
 
-/// Ticks this calculator has never been offered: a later version brought them.
+/// Ticks this calculator has never been offered: a later version brought them, or its parts were put on by hand
+/// (no record of a choice), and then those it doesn't have.
 pub fn new_rows(list: &List, on: &OnCalc, big: bool) -> Vec<usize> {
-    let Some(k) = on.record.as_ref().filter(|r| r.chosen()) else { return vec![] };
-    let known = |r: &Row| if r.subject { k.subjects.iter().any(|s| s.0 == r.id) } else { k.parts.iter().any(|p| p.0 == r.id) };
+    if on.fresh() {
+        return vec![];
+    }
+    let there = |r: &Row| r.parts.iter().any(|i| list.files_of(*i, big).iter().any(|f| on.size(&f.name).is_some()));
+    let rec = on.record.as_ref().filter(|r| r.chosen());
+    let known = |r: &Row| match rec {
+        None => there(r),
+        Some(k) if r.subject => k.subjects.iter().any(|s| s.0 == r.id),
+        Some(k) => k.parts.iter().any(|p| p.0 == r.id),
+    };
     list.rows().iter().enumerate().filter(|(_, r)| list.row_offered(r, big) && !known(r)).map(|(i, _)| i).collect()
 }
 
@@ -899,6 +920,12 @@ fn write_record(root: &Path, r: &Record) -> io::Result<()> {
     files::write_drive(&root.join(RECORD), r.text().as_bytes())
 }
 
+/// The bar goes by time, not by bytes: a byte written counts four times a byte read back. On real calculators
+/// (install logs, Dec 2026) writing runs at about 250 KB/s and reading at 1 MB/s.
+const WRITE: u64 = 4;
+/// What the bar gets through in a second, at those speeds.
+pub const A_SECOND: u64 = 1_000_000;
+
 /// Puts a plan on the drive. "step" runs before every change to it (the selftest stops there, as a pulled cable does).
 /// The record says "writing" until "finish". Everything is refused before the first change if it won't fit.
 pub fn put(root: &Path, free: u64, plan: &Plan, data: &[Vec<u8>], step: &mut dyn FnMut() -> io::Result<()>, progress: &mut dyn FnMut(u64, u64)) -> Result<(), Fail> {
@@ -930,8 +957,10 @@ pub fn put(root: &Path, free: u64, plan: &Plan, data: &[Vec<u8>], step: &mut dyn
     if need > free + back {
         return Err(Fail::NoSpace { need: need.saturating_sub(back), free });
     }
-    let total: u64 = todo.iter().map(|(_, f, _)| f.size).sum::<u64>().max(1);
+    let back_read: u64 = plan.want.iter().map(|f| f.size).sum();
+    let total: u64 = (todo.iter().map(|(_, f, _)| f.size).sum::<u64>() * WRITE + back_read).max(1);
     let mut done = 0;
+    progress(0, total);
     step().map_err(io)?;
     write_record(root, &Record { writing: true, ..plan.record.clone() }).map_err(io)?;
     free = free.saturating_sub(mark);
@@ -960,7 +989,7 @@ pub fn put(root: &Path, free: u64, plan: &Plan, data: &[Vec<u8>], step: &mut dyn
             step()?;
             f.write_all(c)?;
             f.sync_data()?;
-            done += c.len() as u64;
+            done += c.len() as u64 * WRITE;
             progress(done, total);
         }
         f.sync_all()
@@ -985,8 +1014,21 @@ pub fn put(root: &Path, free: u64, plan: &Plan, data: &[Vec<u8>], step: &mut dyn
             place(&root.join(tmp_name(&f.name, *i)), f, step).map_err(io)?;
         }
     } else {
-        for (i, f, d) in &todo {
+        for (k, (i, f, d)) in todo.iter().enumerate() {
             let was = old(f);
+            // It fits only once other old files have gone, the last to be replaced first: the core. (2.0.0 wrote on into
+            // the full drive: a big CGOS.g3a of 1.0 with giac in it is replaced last, and the new parts need its room.)
+            for (_, g, _) in todo[k + 1..].iter().rev() {
+                if new(f) <= free + was {
+                    break;
+                }
+                let back = old(g);
+                if back > 0 {
+                    step().map_err(io)?;
+                    fs::remove_file(root.join(&g.name)).map_err(io)?;
+                    free += back;
+                }
+            }
             if new(f) <= free {
                 let tmp = root.join(tmp_name(&f.name, *i));
                 write(&tmp, d, step).map_err(io)?;
@@ -1008,12 +1050,16 @@ pub fn put(root: &Path, free: u64, plan: &Plan, data: &[Vec<u8>], step: &mut dyn
 }
 
 /// Reads every file back (the caller has mounted the drive again) and marks the record done.
-pub fn finish(root: &Path, plan: &Plan) -> Result<(), String> {
+/// `progress` goes on with put's count: bytes read back so far, of all of them.
+pub fn finish(root: &Path, plan: &Plan, progress: &mut dyn FnMut(u64, u64)) -> Result<(), String> {
+    let (all, mut read) = (plan.want.iter().map(|f| f.size).sum::<u64>(), 0);
     for f in &plan.want {
         let d = files::read_drive(&root.join(&f.name)).map_err(|e| format!("{}: {e}", f.name))?;
         if payload::sha256_hex(&d) != f.sha256 {
             return Err(format!("{} reads back different", f.name));
         }
+        read += f.size;
+        progress(read, all);
     }
     write_record(root, &plan.record).map_err(|e| e.to_string())?;
     storage::sync_dir(root);

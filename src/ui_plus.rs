@@ -230,6 +230,14 @@ impl Installer {
 
     fn copy_plus(&mut self, plan: Plan, cx: &mut Context<Self>) {
         let Some(drive) = self.drive.clone() else { return };
+        // (26 Dec: refused at the OS step, then CG100+ put on after a restart of the app. An 875 always has the 4.7 MB storage.)
+        if !self.on_big() && cgplus::last_is_875(&cgplus::cache_dir()) {
+            log::line("cg100+: not copied, the last calculator was a model 875");
+            self.go = false;
+            self.error = Some(met_875());
+            cx.notify();
+            return;
+        }
         log::line(&format!("cg100+ {}: {} files, {} to remove, {} B more", self.list.version, plan.want.len(), plan.remove.len(), plan.more));
         let (tx, rx) = channel();
         std::thread::spawn(move || plus_job(drive, Some(plan), tx));
@@ -336,7 +344,10 @@ impl Installer {
         let v = &self.list.version;
         let storage = if self.storage_on { "CG100+, an add-in menu and 15 MB of storage" } else { "CG100+ and an add-in menu" };
         let (h, b): (String, String) = match self.home() {
-            Home::Plug => ("Plug in the calculator.".into(), "When it asks, press OK for USB Flash.\nFor a first install and for updates.".into()),
+            Home::Plug => (
+                format!("Get CG100+ {v}."),
+                "Exact answers with the working, your subjects, 3D graphs, Python and themes, on your calculator.\nPlug in the calculator. When it asks, press OK for USB Flash.\nAlready have CG100+? Plug in the same way to update it or change your subjects.".into(),
+            ),
             Home::Strange(p) => (format!("The calculator is in a mode this app doesn't know ({p})."), "Unplug the cable, plug it back in, and press OK for USB Flash.".into()),
             Home::OsMode => (
                 format!("Get CG100+ {v}."),
@@ -350,7 +361,7 @@ impl Installer {
                 format!("Your calculator gets {storage}. Your files are saved first and put back after.\nIt takes about 20 minutes, most of it waiting.\n!Put in fresh batteries first."),
             ),
             Home::Add => (format!("Add CG100+ {v}."), "This calculator has the add-in menu but not CG100+. Adding it takes a minute, and nothing else changes.".into()),
-            Home::Update(Some(on)) => (format!("CG100+ {v} is out."), format!("Your calculator has {on}. Updating takes about a minute; your settings and files stay.")),
+            Home::Update(Some(on)) => (format!("CG100+ {v} is out."), format!("Your calculator has {on}. Updating takes a few minutes; your settings and files stay.")),
             Home::Update(None) => (format!("CG100+ {v} is out."), "Your calculator has a CG100+ this app doesn't know, maybe a test version. Update replaces it; your settings and files stay.".into()),
             Home::Current(on) if on == *v => (format!("CG100+ {on} is up to date."), self.net_words().unwrap_or("It's the newest there is.").into()),
             Home::Current(on) => (format!("CG100+ {on} is on your calculator."), format!("That's newer than the {v} this app knows about, so there's nothing to do.")),
@@ -461,7 +472,8 @@ impl Installer {
 
     /// The rest of what the app does.
     pub(super) fn more_view(&mut self, cx: &mut Context<Self>) -> gpui::Div {
-        let what: [(&'static str, &'static str, &'static str); 6] = [
+        let what: [(&'static str, &'static str, &'static str); 7] = [
+            ("q-plus", "CG100+", "Exact answers, working and your subjects. Get it, update it or change your subjects."),
             ("q-games", "Games and apps", "DOOM, a Game Boy emulator and nine more, to open from the add-in menu."),
             ("q-files", "Add files", "Your notes, tables, pictures and PDFs, to read in CG100+."),
             ("q-size", "Storage size", "15 MB instead of the 4.7 MB the calculator came with, or back."),
@@ -481,16 +493,20 @@ impl Installer {
                     .child(go)
                     .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| match i {
                         0 => {
+                            this.to_start();
+                            cx.notify();
+                        }
+                        1 => {
                             this.start_add_apps(e, w, cx);
                             this.from_more = true;
                         }
-                        1 => {
+                        2 => {
                             this.start_myfiles(e, w, cx);
                             this.from_more = true;
                         }
-                        2 => this.open_page(Step::Storage, cx),
-                        3 => this.open_page(Step::Restore, cx),
-                        4 => this.open_page(Step::Rescue, cx),
+                        3 => this.open_page(Step::Storage, cx),
+                        4 => this.open_page(Step::Restore, cx),
+                        5 => this.open_page(Step::Rescue, cx),
                         _ => this.ask_discord(cx),
                     }))
             })
@@ -988,9 +1004,16 @@ fn plus_job(drive: Drive, plan: Option<Plan>, tx: std::sync::mpsc::Sender<CopyMs
             Ok(r) => r,
             Err(e) => return fail("The calculator's storage didn't open.", format!("Nothing was copied.\n>Unplug the cable, plug it back in, and choose USB Flash.\n~({e})"), false),
         };
-        // The last twentieth is reading it back.
+        let total = std::cell::Cell::new(0);
+        let (began, mut tenth) = (std::time::Instant::now(), 0);
         let mut progress = |n: u64, t: u64| {
-            let _ = tx.send(CopyMsg::Progress((n * 95 / t.max(1)) as usize, 100));
+            total.set(t);
+            if n * 10 / t > tenth {
+                tenth = n * 10 / t;
+                log::line(&format!("cg100+: {tenth}0% of {t} after {} s", began.elapsed().as_secs()));
+            }
+            let _ = tx.send(CopyMsg::Took(t as f32 / cgplus::A_SECOND as f32));
+            let _ = tx.send(CopyMsg::Progress(n as usize, t as usize));
         };
         match cgplus::put(&root, storage::free(&root), &plan, &data, &mut || Ok(()), &mut progress) {
             Ok(()) => {}
@@ -1003,7 +1026,13 @@ fn plus_job(drive: Drive, plan: Option<Plan>, tx: std::sync::mpsc::Sender<CopyMs
                 return;
             }
         }
-        if let Err(e) = storage::reread(&drive).map_err(|e| e.to_string()).and_then(|root| cgplus::finish(&root, &plan)) {
+        // Reading back is the last stretch of the same bar.
+        let total = total.get();
+        let mut progress = |read: u64, all: u64| {
+            let total = total.max(all);
+            let _ = tx.send(CopyMsg::Progress((total - all + read) as usize, total.max(1) as usize));
+        };
+        if let Err(e) = storage::reread(&drive).map_err(|e| e.to_string()).and_then(|root| cgplus::finish(&root, &plan, &mut progress)) {
             let _ = tx.send(copy_stopped(&e));
             return;
         }
@@ -1015,4 +1044,12 @@ fn plus_job(drive: Drive, plan: Option<Plan>, tx: std::sync::mpsc::Sender<CopyMs
         return fail("Couldn't eject.", format!("CG100+ is on the calculator.\n>Close any window showing its files, then press Eject. Keep the cable in until then.\n~({e})"), true);
     }
     let _ = tx.send(CopyMsg::Done);
+}
+
+/// What stands there when CG100+ is asked for and the last calculator was an 875
+pub(crate) fn met_875() -> (String, String) {
+    (
+        "Not for model 875.".into(),
+        "The calculator this computer met last is a model 875 (the older screen), and CG100+ hasn't been tested on one yet. Nothing was copied.\n>Another calculator, a model 876? Put it in OS Update mode and press Jailbreak once: the app then knows it.".into(),
+    )
 }

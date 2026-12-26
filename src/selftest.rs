@@ -258,6 +258,7 @@ pub fn run(capture: Option<&str>, dump_dir: Option<&str>) -> i32 {
     calclog_checks(&mut check);
     apps_checks(&mut check);
     usb_checks(&mut check);
+    time_checks(&mut check);
     cgplus_checks(&mut check);
     subject_checks(&mut check);
     selfupdate_checks(&mut check);
@@ -964,6 +965,18 @@ fn usb_checks(check: &mut dyn FnMut(&str, bool, String)) {
     check("USB modes: OS Update, add-in link (same 6102), USB Flash, none", classify(&s(&["6102"]), false) == Usb::Update && classify(&s(&["6101"]), false) == Usb::Update && classify(&s(&["6102"]), true) == Usb::Link && classify(&s(&["6103"]), false) == Usb::Storage && classify(&[], false) == Usb::None, String::new());
 }
 
+/// The time left, against a write that starts four times too slow and one that is slower than any seen.
+fn time_checks(check: &mut dyn FnMut(&str, bool, String)) {
+    use crate::ui::seconds_left;
+    // p of the bar after t seconds: the first 40 seconds do what 10 should, then full speed (460 s for all of it).
+    let slow_start = |t: f32| if t < 40. { t / 4. / 460. } else { (t - 30.) / 460. };
+    let worst = (6..460).filter_map(|t| seconds_left(Some(460.), t as f32, 0., slow_start(t as f32)).map(|s| s / (490. - t as f32))).fold((f32::MAX, 0f32), |(a, b), x| (a.min(x), b.max(x)));
+    check("time left: a slow start doesn't make it more than half too long", worst.0 > 0.8 && worst.1 < 1.5, format!("{worst:?}"));
+    let at = |p: f32| seconds_left(Some(60.), p * 360., 0., p).unwrap_or(0.) / (360. * (1. - p));
+    check("time left: a slow calculator's own speed counts alone after a fifth", (at(0.21) - 1.).abs() < 0.01 && (at(0.8) - 1.).abs() < 0.01, format!("{} {}", at(0.21), at(0.8)));
+    check("time left: nothing known, nothing said", seconds_left(None, 3., 0., 0.01).is_none() && seconds_left(None, 10., 0., 0.1).is_some() && seconds_left(Some(9.), 1., 0., 1.).is_none(), String::new());
+}
+
 /// CG100+ on its own (src/cgplus.rs): the list, what is on a drive, which screen, choices, the copy cut off at every
 /// step, and no internet. The parts here are made up: nothing in the app may know a part by name.
 fn cgplus_checks(check: &mut dyn FnMut(&str, bool, String)) {
@@ -1188,7 +1201,7 @@ fn cgplus_checks(check: &mut dyn FnMut(&str, bool, String)) {
         let data = gather(&cache, &p).expect("all files are here");
         let mut n = 0;
         let r = put(root, free, &p, &data, &mut || { n += 1; if n > stop { Err(io::Error::other("cable out")) } else { Ok(()) } }, &mut |_, _| {});
-        let r = r.and_then(|_| finish(root, &p).map_err(apps::Fail::Io));
+        let r = r.and_then(|_| finish(root, &p, &mut |_, _| {}).map_err(apps::Fail::Io));
         (r, n)
     };
     let holds = |root: &Path, b: &Files, want: &[usize]| (0..4).all(|i| fs::read(root.join(b[i].0)).ok() == want.contains(&i).then(|| b[i].1.clone()));
@@ -1215,6 +1228,26 @@ fn cgplus_checks(check: &mut dyn FnMut(&str, bool, String)) {
     let before = files_in(&root);
     let r = run(&root, 500_000, &l1, None, usize::MAX);
     check("cg100+: no space: refused, nothing on the drive changed", matches!(r.0, Err(apps::Fail::NoSpace { .. })) && files_in(&root) == before, format!("{:?}", r.0));
+
+    // --- a core much bigger than the new one, and new parts that need its room (Windows logs, 26 Dec: "not enough space")
+    {
+        let old_big = [old_core.clone(), vec![0x33; 2_400_000]].concat();
+        let root = drive("swap", &[mine, &[("mpm.bin", mpm), ("CGOS.g3a", &old_big)]].concat());
+        let used = |root: &Path| fs::read_dir(root).unwrap().flatten().filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len().div_ceil(4096) * 4096).sum::<u64>();
+        let free = 100_000u64;
+        let size = used(&root) + free;
+        let k = look(&root, true);
+        let p = plan(&l1, &picks(&l1, &k.plus, true, free + takes_now(&l1, &k.plus)), &k.plus, true, false);
+        let data = gather(&cache, &p).expect("all files are here");
+        let mut most = 0;
+        let r = put(&root, free, &p, &data, &mut || { most = most.max(used(&root)); Ok(()) }, &mut |_, _| {});
+        let r = r.and_then(|_| finish(&root, &p, &mut |_, _| {}).map_err(apps::Fail::Io));
+        most = most.max(used(&root));
+        check("cg100+: a big old version's room is used for the new parts, the drive never overflows", r.is_ok() && most <= size && holds(&root, &b1, &[0, 1, 2]) && !tmp(&root) && show(&root, true, &l1) == Home::Current("2.0.0".into()) && safe(&root), format!("{r:?}, {most} of {size}"));
+    }
+
+    let seen = |m: &str| { keep_model(&base, m); last_is_875(&base) };
+    check("cg100+: the model met last is remembered: an 875, then an 876", !last_is_875(&base) && seen("875") && !seen("876") , String::new());
 
     // --- the cable comes out at every single step, with much room, some, and only just enough
     for (what, free) in [("room for both", 9_000_000u64), ("room for one file at a time", 750_000), ("only just enough", 40_000)] {
@@ -1368,7 +1401,7 @@ fn subject_checks(check: &mut dyn FnMut(&str, bool, String)) {
         let data = gather(&cache, &p).expect("all files are here");
         let mut n = 0;
         put(root, free, &p, &data, &mut || { n += 1; if n > stop { Err(io::Error::other("cable out")) } else { Ok(()) } }, &mut |_, _| {})?;
-        finish(root, &p).map_err(apps::Fail::Io)
+        finish(root, &p, &mut |_, _| {}).map_err(apps::Fail::Io)
     };
     let cgps = |root: &Path| {
         let mut v: Vec<String> = fs::read_dir(root).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".CGP")).map(|n| n[2..n.len() - 4].to_string()).collect();
@@ -1409,9 +1442,9 @@ fn subject_checks(check: &mut dyn FnMut(&str, bool, String)) {
     let by_hand: Vec<(&str, &[u8])> = f1.iter().filter(|f| !["CGPHYS.CGP", "CGGIAC.CGP"].contains(&f.0)).map(|(n, d)| (*n, d.as_slice())).collect();
     let root = drive("hand", &[mine, &by_hand].concat());
     let h = now(&root, &l1);
-    check("subjects: put on by hand: what is there is ticked, no board is guessed, nothing is asked", show(&l1, &h) == "maths=? further=? computing cgpython cgapps" && !asks(&l1, &look(&root).plus, true) && state(&root, &l1) == Home::Current("2.0.0".into()), show(&l1, &h));
+    check("subjects: put on by hand: what is there is ticked, no board is guessed, and the page comes once for what is not", show(&l1, &h) == "maths=? further=? computing cgpython cgapps cggiac" && asks(&l1, &look(&root).plus, true) && state(&root, &l1) == Home::Current("2.0.0".into()), show(&l1, &h));
     let r = go(&root, &l2, &now(&root, &l2), false, 14_000_000, usize::MAX);
-    check("subjects: updated from there: the boards stay unknown, CG100+ is told nothing", r.is_ok() && told(&root).is_none() && show(&l2, &now(&root, &l2)) == "maths=? further=? computing cgpython cgapps", show(&l2, &now(&root, &l2)));
+    check("subjects: updated from there: the boards stay unknown, CG100+ is told nothing", r.is_ok() && told(&root).is_none() && show(&l2, &now(&root, &l2)) == "maths=? further=? computing cgpython cgapps cggiac", show(&l2, &now(&root, &l2)));
     let old_part = cgp("0000aaaa", 5_000, 3);
     let root = drive("sci", &[mine, &by_hand, &[("CGSCI.CGP", old_part.as_slice())]].concat());
     let r = go(&root, &l2, &now(&root, &l2), false, 14_000_000, usize::MAX);
