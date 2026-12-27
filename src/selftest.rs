@@ -943,12 +943,12 @@ fn apps_checks(check: &mut dyn FnMut(&str, bool, String)) {
     fs::write(drive.join("CGOS.g3a"), b"an older CG100+").unwrap(); // games never touch it
     let all = vec![true; APPS.len()];
     let plan = apps::plan(Some("menu-876.bin"), &all);
-    let look = apps::look(&drive, 10_000_000);
+    let look = apps::look(&drive, 20_000_000);
     check("apps: fake drive: unknown menu seen", look.menu == Menu::Ok && look.menu_is.is_none(), String::new());
     let files: Vec<_> = plan.iter().map(|&(s, d)| crate::storage::Copy { name: d.into(), data: payload::get(s).unwrap() }).collect();
     let exact = crate::storage::bytes_needed(&drive, &files);
     check("apps: space from sizes = space from bytes", look.need(&plan) == exact, format!("{exact} B"));
-    let r = apps::install(&drive, 10_000_000, &plan, &mut |_, _| {});
+    let r = apps::install(&drive, 20_000_000, &plan, &mut |_, _| {});
     check("apps: copy into fake drive", r.is_ok(), format!("{r:?}"));
     let landed = plan.iter().all(|&(s, d)| fs::read(drive.join(d)).ok() == payload::get(s).ok());
     check(&format!("apps: all {} files landed byte for byte", plan.len()), landed, String::new());
@@ -957,6 +957,21 @@ fn apps_checks(check: &mut dyn FnMut(&str, bool, String)) {
     let again = apps::look(&drive, 0);
     check("apps: second look: all installed, needs 0", (0..APPS.len()).all(|i| again.installed(i)) && again.need(&plan) == 0, String::new());
     check("apps: copying again with 0 free is fine (nothing to write)", apps::install(&drive, 0, &plan, &mut |_, _| {}).is_ok() && fs::read(drive.join(CG100P_CFG)).ok() == Some(cfg.clone()), String::new());
+
+    // eActivity is two files: with one of them old or missing it isn't installed, and picking it again mends that.
+    let ea = APPS.iter().position(|a| a.key == "eactivity").unwrap();
+    let pick: Vec<bool> = (0..APPS.len()).map(|i| i == ea).collect();
+    let both = apps::plan(None, &pick);
+    let mended = ["EACT.g3a", "CGEACT.CGP"].iter().all(|n| {
+        fs::write(drive.join(n), b"another build's").unwrap();
+        let bad = !apps::look(&drive, 0).installed(ea);
+        let r = apps::install(&drive, 20_000_000, &both, &mut |_, _| {});
+        let one = r.is_ok() && apps::look(&drive, 0).installed(ea);
+        fs::remove_file(drive.join(n)).unwrap();
+        let gone = !apps::look(&drive, 0).installed(ea);
+        bad && one && gone && apps::install(&drive, 20_000_000, &both, &mut |_, _| {}).is_ok() && apps::look(&drive, 0).installed(ea)
+    });
+    check("apps: eActivity goes on with its part, the part first", both == [("CGEACT.CGP", "CGEACT.CGP"), ("EACT.g3a", "EACT.g3a")] && mended, format!("{both:?}"));
 
     // Add apps on a nearly full drive: refused before anything is written.
     let drive = base.join("small");
@@ -1111,8 +1126,9 @@ fn cgplus_checks(check: &mut dyn FnMut(&str, bool, String)) {
     check("cg100+: names that may never be written or removed", took.is_empty() && legal("CGPYTHON.CGP") && legal("CGOS.g3a"), format!("{took:?}"));
 
     // --- which list wins
-    let net = best(own.clone(), Some(l1.clone()));
-    check("cg100+: a newer list wins over the app's, and still knows the app's version", net.version == "2.0.0" && own.parts[0].files.iter().all(|f| net.version_of(&f.sha256) == Some(own.version.as_str())), String::new());
+    // (newer than any CG100+ this app will ever hold)
+    let net = best(own.clone(), Some(List { version: "99.0.0".into(), ..l1.clone() }));
+    check("cg100+: a newer list wins over the app's, and still knows the app's version", net.version == "99.0.0" && own.parts[0].files.iter().all(|f| net.version_of(&f.sha256) == Some(own.version.as_str())), String::new());
     check("cg100+: the app's own wins when it is later, or alone", best(l2.clone(), Some(l1.clone())).version == "2.1.0" && best(own.clone(), None) == own, String::new());
 
     // --- the cache
@@ -1182,6 +1198,7 @@ fn cgplus_checks(check: &mut dyn FnMut(&str, bool, String)) {
         ("not an add-in", show(&drive("junk", &[("mpm.bin", mpm), ("CGOS.g3a", &old)]), true, &l1), Home::Mend { cut: false }),
         ("2.0.0 by hand, all there", show(&drive("hand", &b1.iter().map(|(n, d)| (*n, d.as_slice())).collect::<Vec<_>>()), true, &l1), Home::Current("2.0.0".into())),
         ("2.0.0 by hand, a needed part missing", show(&drive("hand2", &[("mpm.bin", mpm), ("CGOS.g3a", &b1[0].1)]), true, &l1), Home::Partial),
+        ("eActivity's own part file beside it", show(&drive("eact", &b1.iter().map(|(n, d)| (*n, d.as_slice())).chain([("CGEACT.CGP", b2[1].1.as_slice())]).collect::<Vec<_>>()), true, &l1), Home::Current("2.0.0".into())),
         ("a part from another build", show(&drive("mix", &[("mpm.bin", mpm), ("CGOS.g3a", &b1[0].1), ("CGAAA.CGP", &b2[1].1)]), true, &l1), Home::Mend { cut: false }),
         ("a part cut short", show(&drive("short", &[("mpm.bin", mpm), ("CGOS.g3a", &b1[0].1), ("CGAAA.CGP", &b1[1].1[..9000])]), true, &l1), Home::Mend { cut: false }),
     ];
@@ -1247,6 +1264,23 @@ fn cgplus_checks(check: &mut dyn FnMut(&str, bool, String)) {
     check("cg100+: 2.0.0 -> 2.1.0 is offered", show(&root, true, &l2) == Home::Update(Some("2.0.0".into())), String::new());
     let r = run(&root, 9_000_000, &l2, None, usize::MAX);
     check("cg100+: an update keeps the choice (a default part left out stays out)", r.0.is_ok() && holds(&root, &b2, &[0, 1]) && safe(&root), format!("{r:?}"));
+    // eActivity's part file looks like one of CG100+'s: no update, choice or repair may touch it, even if a record names it.
+    {
+        let part = b2[3].1.clone();
+        let root = drive("eact2", &[mine, &[("CGEACT.CGP", &part), ("CGOLD.CGP", &b1[3].1)]].concat());
+        let there = |root: &Path| fs::read(root.join("CGEACT.CGP")).ok().as_ref() == Some(&part) && safe(root);
+        let mut ok = vec![];
+        for (l, t) in [(&l1, Some(ticks(&[true, true]))), (&l2, None), (&l2, Some(ticks(&[false, false])))] {
+            let mut on = look(&root, true).plus;
+            let mut r = on.record.take().unwrap_or_default();
+            r.files.push("CGEACT.CGP".into());
+            on.record = Some(r);
+            let t2 = t.clone().unwrap_or_else(|| picks(l, &on, true, 9_000_000));
+            ok.push(!plan(l, &t2, &on, true, false).remove.iter().any(|n| n.eq_ignore_ascii_case("cgeact.cgp")));
+            ok.push(run(&root, 9_000_000, l, t, usize::MAX).0.is_ok() && there(&root));
+        }
+        check("cg100+: an update, a choice or a repair never removes eActivity's CGEACT.CGP; CG100+'s own old part goes", ok.iter().all(|o| *o) && !root.join("CGOLD.CGP").exists() && holds(&root, &b2, &[0, 1]), format!("{ok:?}"));
+    }
     check("cg100+: a loader this app doesn't know is left alone", fs::read(root.join("mpm.bin")).unwrap() == b1[4].1, String::new());
     let mut l2r = l2.clone();
     l2r.replaces.push(own_loader.clone());
