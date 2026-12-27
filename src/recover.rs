@@ -14,15 +14,18 @@ use crate::proto::{self, CheckOpts, Event, Fail, ID_IN_BOOT, OS_START, R, Transp
 
 /// Pinned here as well as in payload/SHA256SUMS, which isn't in the repository: only these exact images.
 const SHA_200: &str = "c0429c0aabe0bbbfe921d8ed541d698d1cf45f0167d80968bcb42ef814d35dbe";
-const SHA_220: &str = "e64690abb4c232ab6cf9aa0350466df2a8371bfbdcc665464195dc4b117a6fbf";
+/// CASIO's 02.20 for an 875 from OS_START on, which is all that is written: as read off a real 875 (27 Dec 2026). What the
+/// payload's file has before that is an 876's.
+const SHA_220: &str = "4077414f417d0c500d299430c4c887927f529fd497abbb9fba105342d7eb79e3";
+/// The first 64 KiB of an 875, off the same calculator. CASIO's 02.00 for the 875 has them too (the selftest checks it).
+pub const SHA_BOOT_875: &str = "794766f36adc4ed338e114be34ebfb583e9b3aa28ce975153467616b0c271f6e";
 
 /// Which OS goes back. No version means the last write was cut off: then it's what payload::pick_silent_875 takes for an 875
 /// without an OS. The storage is blanked first, so nothing on the calculator has to match it.
 pub fn kit(ver: Option<&str>) -> Kit {
     match ver {
         Some(v) if v.starts_with("02.00.") => Kit::M875,
-        _ if cfg!(feature = "storage-875") => Kit::M875Os220,
-        _ => Kit::M875,
+        _ => Kit::M875Os220,
     }
 }
 
@@ -37,15 +40,26 @@ const _: () = assert!(USER_ADDR == FLASH + 0xC8_0000 && USER_LEN == 0x200_0000 -
 
 /// Everything that has to be true of this calculator before its first erase, then what to write. Reads only.
 pub fn prepare(tr: &mut dyn Transport, ver: Option<&str>, boot: &[u8], ev: &mut dyn FnMut(Event)) -> R<Write> {
-    let img = payload::get(image(kit(ver)).0).map_err(|e| Fail::Refused(format!("CASIO's OS file can't be used: {e}. Nothing was written.")))?;
-    prepare_with(img, tr, ver, boot, ev)
+    prepare_with(whole(kit(ver)).map_err(|e| Fail::Refused(format!("CASIO's OS file can't be used: {e}. Nothing was written.")))?, tr, ver, boot, ev)
+}
+
+/// CASIO's OS behind an 875's own start-up code: the 02.20 in the payload has an 876's. That part is only compared with
+/// the calculator's, never written.
+pub fn whole(k: Kit) -> anyhow::Result<Vec<u8>> {
+    let mut img = payload::get(image(k).0)?;
+    if k == Kit::M875Os220 {
+        let own = payload::get(image(Kit::M875).0)?;
+        anyhow::ensure!(payload::sha256_hex(&own[..proto::BOOT_READ]) == SHA_BOOT_875, "the 875's start-up code is another one");
+        img[..OS_START].copy_from_slice(&own[..OS_START]);
+    }
+    Ok(img)
 }
 
 /// `prepare` with the image handed in, so the selftest can hand in a wrong one.
 pub fn prepare_with(mut img: Vec<u8>, tr: &mut dyn Transport, ver: Option<&str>, boot: &[u8], ev: &mut dyn FnMut(Event)) -> R<Write> {
     let no = |s: String| Err(Fail::Refused(format!("{s} Nothing was written.")));
     let (name, want) = image(kit(ver));
-    let sha = payload::sha256_hex(&img);
+    let sha = payload::sha256_hex(if kit(ver) == Kit::M875Os220 { img.get(OS_START..).unwrap_or(&[]) } else { &img });
     if sha != want {
         return no(format!("CASIO's OS file is the wrong one (SHA-256 {sha})."));
     }
@@ -57,7 +71,7 @@ pub fn prepare_with(mut img: Vec<u8>, tr: &mut dyn Transport, ver: Option<&str>,
     // The installer's rule for an 875 (payload::pick). No version: the flasher was still running, as after a
     // write that was cut off; the checks below still have to pass.
     if let Some(v) = ver.filter(|v| {
-        let known = v.starts_with("02.00.0202") || v.starts_with("02.00.2202") || (cfg!(feature = "storage-875") && v.starts_with("02.20."));
+        let known = v.starts_with("02.00.0202") || v.starts_with("02.00.2202") || v.starts_with("02.20.");
         !known
     }) {
         return no(format!("This 875 is on {v}. Only 02.00.0202, 02.00.2202 and 02.20 are supported."));

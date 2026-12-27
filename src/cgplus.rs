@@ -616,9 +616,7 @@ pub fn read_calc(root: &Path, core: Option<&[u8]>, loader: Option<&[u8]>) -> OnC
         let _ = fs::File::open(root.join(name)).and_then(|f| f.take(0x60).read_to_end(&mut h));
         h
     };
-    // CGEACT.CGP belongs to another add-in, EACT.g3a (eActivity), which has a set id of its own: never CG100+'s to mend
-    // or take away.
-    let cgp = files.iter().filter(|e| e.name.to_ascii_uppercase().ends_with(".CGP") && !e.name.eq_ignore_ascii_case("CGEACT.CGP"));
+    let cgp = files.iter().filter(|e| e.name.to_ascii_uppercase().ends_with(".CGP") && !e.name.eq_ignore_ascii_case(EACT_PART));
     OnCalc {
         set: core.and_then(core_set),
         parts: cgp.filter_map(|e| part_head(&head(&e.name), e.size).map(|(s, w)| (e.name.clone(), s, w))).collect(),
@@ -738,7 +736,7 @@ fn ours(list: &List, on: &OnCalc) -> Vec<String> {
     // A part file no list names any more (CGSCI.CGP of the test builds) is still CG100+'s.
     let odd = on.parts.iter().map(|p| p.0.clone()).filter(|n| n.to_ascii_uppercase().starts_with("CG") && legal(n));
     for n in list.parts.iter().flat_map(|p| p.files.iter().map(|f| f.name.clone())).chain(rec).chain(odd) {
-        if !v.iter().any(|x| x.eq_ignore_ascii_case(&n)) {
+        if !n.eq_ignore_ascii_case(EACT_PART) && !v.iter().any(|x| x.eq_ignore_ascii_case(&n)) {
             v.push(n);
         }
     }
@@ -765,6 +763,9 @@ impl Plan {
         self.want.iter().filter(|f| f.name != ANSWERS).cloned().collect()
     }
 }
+
+/// eActivity's part file (payload::APPS): its name looks like one of CG100+'s, but CG100+ never mends it or takes it away.
+pub const EACT_PART: &str = "CGEACT.CGP";
 
 /// The loader goes on when there is none, or when the one there is an older one of ours. Any other is left alone.
 fn takes_loader(list: &List, on: &OnCalc) -> bool {

@@ -1,4 +1,4 @@
-/// The CG100+ files in payload/ (CGOS*.g3a and the CG*.CGP parts), as a table for src/payload.rs: which there are
+/// The CG100+ files in payload/ (CGOS*.g3a and the CG*.CGP parts, not eActivity's CGEACT.CGP), as a table for src/payload.rs: which there are
 /// follows from packaging/cgplus/built-in.json (tools/pack-payload.sh), so a new part needs no change in the source.
 fn cgplus_files() {
     let root = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -6,7 +6,7 @@ fn cgplus_files() {
         .expect("payload/ is missing: tools/pack-payload.sh or tools/stub-payload.sh")
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok()?.strip_suffix(".zst").map(str::to_string))
-        .filter(|n| (n.starts_with("CGOS") && n.ends_with(".g3a")) || (n.starts_with("CG") && n.ends_with(".CGP")))
+        .filter(|n| (n.starts_with("CGOS") && n.ends_with(".g3a")) || (n.starts_with("CG") && n.ends_with(".CGP") && n != "CGEACT.CGP"))
         .collect();
     names.sort();
     let rows: String = names

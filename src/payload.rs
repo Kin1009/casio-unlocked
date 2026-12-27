@@ -28,14 +28,14 @@ const FILES: &[(&str, &[u8])] = &[
     zst!("MOMENTO.g3a"),
     zst!("DCGE.g3a"),
     zst!("ProtoMin.g3a"),
+    zst!("EACT.g3a"),
+    zst!("CGEACT.CGP"),
     zst!("os-2.20-stock-876.bin.patch"),
     zst!("os-2.00-stock-875.bin.patch"),
     zst!("os-2.20-cu-875.bin.patch"),
     zst!("os-2.20-cu-876-storage.bin.patch"),
     #[cfg(feature = "storage-875")]
     zst!("os-2.00-cu-875-storage.bin.patch"),
-    #[cfg(feature = "storage-875")]
-    zst!("os-2.20-cu-875-storage.bin.patch"),
 ];
 
 /// CG100+'s own files, whichever payload/ holds (build.rs).
@@ -72,8 +72,7 @@ const DERIVED: &[(&str, &str, &str)] = &[
     ("os-2.00-cu-875-storage.bin", "os-2.00-cu-875.bin", "os-2.00-cu-875-storage.bin.patch"),
     // The 875 on 02.20: the 876's storage image with the ID of an 875. FL74's 875 doesn't have it; it runs on another
     // real 875 since 27 Dec 2026.
-    #[cfg(feature = "storage-875")]
-    ("os-2.20-cu-875-storage.bin", "os-2.20-cu-876.bin", "os-2.20-cu-875-storage.bin.patch"),
+    ("os-2.20-cu-875-storage.bin", "os-2.20-cu-876-storage.bin", "os-2.20-cu-875.bin.patch"),
 ];
 
 const SUMS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/payload/SHA256SUMS"));
@@ -214,7 +213,7 @@ impl Kit {
     pub fn from_tag(s: &str) -> Kit {
         Kit::ALL.into_iter().find(|k| k.tag() == s).unwrap_or(Kit::M876)
     }
-    /// The older screen: CG100+ is experimental there, and the storage stays 4.7 MB.
+    /// The older screen: CG100+ is experimental there.
     pub fn is_875(self) -> bool {
         self != Kit::M876
     }
@@ -235,13 +234,13 @@ impl Kit {
             Kit::M875Os220 => Some("os-2.20-stock-875.bin"),
         }
     }
-    /// The jailbreak OS with 15 MB of storage. The 875's are only in builds with the storage-875 feature: the one for
-    /// 02.20 runs on a real 875 (27 Dec 2026), the one for 02.00 with the erase fix only in an emulator.
+    /// The jailbreak OS with 15 MB of storage. The 875's for 02.20 runs on a real one (27 Dec 2026). The one for 02.00
+    /// has only run in an emulator with the erase fix, so it is only in builds with the storage-875 feature.
     pub fn storage_image(self) -> Option<&'static str> {
         match self {
             Kit::M876 => Some("os-2.20-cu-876-storage.bin"),
             Kit::M875 => cfg!(feature = "storage-875").then_some("os-2.00-cu-875-storage.bin"),
-            Kit::M875Os220 => cfg!(feature = "storage-875").then_some("os-2.20-cu-875-storage.bin"),
+            Kit::M875Os220 => Some("os-2.20-cu-875-storage.bin"),
         }
     }
     pub fn image_for(self, a: Action) -> Result<&'static str, String> {
@@ -303,12 +302,12 @@ pub fn pick(model: &[u8], ver: Option<&str>) -> Result<Kit, String> {
 /// skips device info). `pick` alone would refuse it for good, and a cut-off 875 could never get an OS again. What the
 /// flasher finds in its flash decides instead: no OS that starts, or CASIO's 02.00.0000 (what 02.00.0202 and
 /// 02.00.2202 have there; the 02.00.0212 and 02.10 have other text), or its 02.20.0000. Anything else is still refused.
-/// With no OS at all, builds with the 875's 15 MB storage write 02.20: the only one of their two storage images that has
+/// With no OS at all it gets 02.20: that is what a cut-off 15 MB write was putting on it, and the only 15 MB image that has
 /// run on a real 875.
 pub fn pick_silent_875(no_os: bool, is_0200: bool, is_0220: bool) -> Result<Kit, String> {
-    if is_0220 || (no_os && cfg!(feature = "storage-875")) {
+    if is_0220 || no_os {
         Ok(Kit::M875Os220)
-    } else if no_os || is_0200 {
+    } else if is_0200 {
         Ok(Kit::M875)
     } else {
         pick(b"875", None)
@@ -429,6 +428,16 @@ pub const APPS: &[App] = &[
         files: &["ProtoMin.g3a"],
         beta: true,
     },
+    // The part first: a copy that is cut off leaves no eActivity without it.
+    App {
+        key: "eactivity",
+        label: "eActivity",
+        desc: "Pages with text, sums, pictures and live graphs. Uses CG100+'s settings.",
+        credit: "eActivity: Kin1009, built on CG100+ by Casio Unlocked.",
+        page: "",
+        files: &["CGEACT.CGP", "EACT.g3a"],
+        beta: true,
+    },
 ];
 
 /// CG100+'s settings file. Never in a payload, so copying never touches it.
@@ -449,8 +458,6 @@ const OUR_OLD_LOADERS: &[&str] = &[
     "8abb9382580594a273cd1152d5868e91f1a2acc740c70b71e266cd23f61892fa", // 15 Dec test build
     "5905bab3b6c497e789fc92450b20009af784fb83d749476c5620d49468bb9f83", // 1.0.0 dev (v1hooks loader, 17 Dec)
     "69905fcbb1a09819a84f5ebbd3d4ea04bb4de6ac0e6e411c503f71a7217ac1d2", // 1.0.0 dev (18 Dec)
-    // (builds with the 875's 15 MB images still install this one)
-    #[cfg(not(feature = "storage-875"))]
     "13fb9c9deb234d1ba63077114c02e214409af98d34bb59924f45b69125c1ff94", // 1.0.0, 1.0.1, 1.0.2
     "de56ad22cf31702c11e5d971d3391e1e2ad309fd5f0319988624fe3ecbff9aab", // flash3 test (Criftal, 16 Dec)
 ];

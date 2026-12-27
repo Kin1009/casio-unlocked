@@ -2588,7 +2588,7 @@ impl Installer {
         match (self.kit, self.big_image) {
             (Some(_), true) => " The storage is 15 MB now.".into(),
             // Not on 02.20 before this write, so it got the normal jailbreak. It is on 02.20 now.
-            (Some(Kit::M876), false) if self.storage_on => "\nThe storage stayed 4.7 MB this time, because the calculator wasn't on OS 02.20 yet. Now it is: Storage size on the first screen makes it 15 MB.".into(),
+            (Some(Kit::M876 | Kit::M875Os220), false) if self.storage_on => "\nThe storage stayed 4.7 MB this time, because the calculator wasn't on OS 02.20 yet. Now it is: Storage size on the first screen makes it 15 MB.".into(),
             _ => String::new(),
         }
     }

@@ -484,7 +484,7 @@ impl Installer {
     pub(super) fn more_view(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let what: [(&'static str, &'static str, &'static str); 8] = [
             ("q-plus", "CG100+", "Exact answers, working and your subjects. Get it, update it or change your subjects."),
-            ("q-games", "Games and apps", "DOOM, a Game Boy emulator and nine more, to open from the add-in menu."),
+            ("q-games", "Games and apps", "DOOM, a Game Boy emulator and ten more, to open from the add-in menu."),
             ("q-files", "Add files", "Your notes, tables, pictures and PDFs, to read in CG100+."),
             ("q-size", "Storage size", "15 MB instead of the 4.7 MB the calculator came with, or back."),
             ("q-restore", "Restore stock OS", "Puts Casio's own OS back. Your files stay."),
@@ -752,9 +752,9 @@ impl Installer {
     pub(super) fn sizes_view(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let rows: Vec<Btn> = [
             ("size-big", true, "15 MB", if cfg!(feature = "storage-875") {
-                "Room for CG100+, games and your own files. Model 876 on OS 02.20, or model 875 on 02.00 or 02.20; any other keeps 4.7 MB."
+                "Room for CG100+, games and your own files. For OS 02.20, and model 875 on 02.00; any other keeps 4.7 MB."
             } else {
-                "Room for CG100+, games and your own files. Model 876 on OS 02.20; any other keeps 4.7 MB."
+                "Room for CG100+, games and your own files. For OS 02.20; any other keeps 4.7 MB."
             }),
             ("size-small", false, "4.7 MB", "What the calculator came with."),
         ]

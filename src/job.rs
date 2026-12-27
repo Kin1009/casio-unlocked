@@ -10,8 +10,8 @@ use crate::proto::{self, CheckOpts, Event, Fail, Stage, Transport, Write};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Job {
     pub action: Action,
-    /// Jailbreak with the 15 MB storage (the default; model 876 on 02.20 can take it, and in storage-875 builds an 875; any
-    /// other calculator gets the normal jailbreak, see `prepare`).
+    /// Jailbreak with the 15 MB storage (the default; models 876 and 875 on 02.20 can take it, and in storage-875 builds an
+    /// 875 on 02.00; any other calculator gets the normal jailbreak, see `prepare`).
     pub storage: bool,
     pub known: Known,
     /// It's for CG100+, so a model CG100+ hasn't run on is refused while its own OS still works.
@@ -198,6 +198,14 @@ pub fn prepare(
     // No version: the calc skipped device info (the flasher was running already) or has no OS any more.
     let on_220 = ver.map_or(found != Found::Unknown, |v| v.starts_with("02.20")) || matches!(found, Found::NoOs(_));
     let job = plain_unless_220(job, k, on_220, ev);
+    // A cut-off write on an 875 whose files are still there and aren't saved: the OS they fit, which brings both back. (What
+    // the calculator had can't be told any more: an 875 on 02.00 never was to get 15 MB, and pressing again has to work.)
+    let job = if job.storage && silent_875 && found == Found::NoOs(Data::Stock) && !job.known.saved {
+        ev(Event::Status("no OS on the 875, and its files are in the 4.7 MB storage: the normal jailbreak, which keeps them".into()));
+        Job { storage: false, ..job }
+    } else {
+        job
+    };
     let name = if job.storage {
         k.storage_image().ok_or_else(|| Fail::Refused("no 15 MB image for this model".into()))?
     } else {
@@ -205,17 +213,12 @@ pub fn prepare(
     };
     ev(layout::log_line(found, job.known, job.want()));
     let wipe = match found {
-        // Without the 875's own 15 MB image, that storage comes from another build. Blanking an 875 has never been done from here, and an OS
-        // that can't read the storage would lose the files: hands off as long as the calculator works.
+        // An 875 on 02.00 with bigger storage: this build has no image that reads it, so it comes from another one, and its
+        // files would be lost. Hands off as long as the calculator works.
         Found::Runs(l) if k.is_875() && k.storage_image().is_none() && l != Layout::Stock => {
             return Err(Fail::Refused(
                 "This model 875 has bigger storage from another build, which this app's OS can't read: its files would be lost. Nothing was written. Use the app that made the storage bigger.".into(),
             ));
-        }
-        // No OS either: an OS that asks to initialize the storage is better than none. The files are left alone.
-        Found::NoOs(Data::Big) if k.is_875() && k.storage_image().is_none() => {
-            ev(Event::Status("no OS on the 875, and bigger storage from another build: writing only the OS, which will ask to initialize the storage".into()));
-            false
         }
         _ => layout::decide(found, job.known, job.want())?,
     };
@@ -235,11 +238,10 @@ pub fn prepare(
     Ok((k, Write { img, wipe }))
 }
 
-/// The 15 MB storage only exists for a model 876 on 02.20, and in storage-875 builds for an 875 (payload::pick
-/// lets it through on 02.00, or with no OS when the flasher read its ID). Any other calculator gets the normal
-/// jailbreak, with no error (an 876 on another version is on 02.20 after it, and the next Jailbreak makes it 15 MB).
+/// The 15 MB storage only exists for 02.20, on both models, and in storage-875 builds for an 875 on 02.00. Any other
+/// calculator gets the normal jailbreak, with no error (it is on 02.20 after it, and the next Jailbreak makes it 15 MB).
 pub fn plain_unless_220(job: Job, k: Kit, on_220: bool, ev: &mut dyn FnMut(Event)) -> Job {
-    if !job.storage || (k.storage_image().is_some() && (on_220 || k != Kit::M876)) {
+    if !job.storage || (k.storage_image().is_some() && (on_220 || k == Kit::M875)) {
         return job;
     }
     ev(Event::Status(format!("15 MB storage: not for model {}{}, so the normal jailbreak", k.model(), if on_220 { "" } else { " off 02.20" })));
