@@ -140,6 +140,9 @@ pub enum Action {
     Jailbreak,
     /// CASIO's own OS, unmodified.
     Restore,
+    /// Model 875 whose OS can't read its storage any more ("File System ERROR"): blanks the storage, then
+    /// writes CASIO's own OS of the same version (src/recover.rs). Every file on it is lost.
+    Recover875,
 }
 
 impl Action {
@@ -147,12 +150,14 @@ impl Action {
         match self {
             Action::Jailbreak => "jailbreak",
             Action::Restore => "restore",
+            Action::Recover875 => "recover-875",
         }
     }
     pub fn from_tag(s: &str) -> Option<Action> {
         match s {
             "jailbreak" => Some(Action::Jailbreak),
             "restore" => Some(Action::Restore),
+            "recover-875" => Some(Action::Recover875),
             _ => None,
         }
     }
@@ -160,6 +165,7 @@ impl Action {
         match self {
             Action::Jailbreak => "Jailbreak",
             Action::Restore => "Restore stock OS",
+            Action::Recover875 => "Erase and restore",
         }
     }
 }
@@ -226,6 +232,9 @@ impl Kit {
             Action::Restore => self.stock_image().ok_or_else(|| {
                 format!("There's no proven stock OS for model {} in this app yet, so it can't restore it. Nothing was written.", self.model())
             }),
+            Action::Recover875 if self == Kit::M875 => Ok("os-2.00-stock-875.bin"),
+            Action::Recover875 if self == Kit::M875Os220 => Ok("os-2.20-stock-875.bin"),
+            Action::Recover875 => Err("Erase and restore is only for model 875. Nothing was written.".into()),
         }
     }
     pub fn model(self) -> &'static str {

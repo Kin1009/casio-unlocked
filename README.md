@@ -18,6 +18,11 @@ Linux x86_64 and macOS (the tested build is macOS x86_64), with a [GPUI](https:/
 - **Choose parts**: which parts of CG100+ are on the calculator.
 - **Games and apps**: copies them to a calculator that has the menu, without writing the OS.
 - **Storage size**, **Restore stock OS** (CASIO's unmodified OS; files on the calculator stay) and **Rescue**.
+- **Erase and restore** (Mac, model 875 on 02.00 or 02.20): for a calculator that starts but says File System ERROR, from
+  OS Update mode. Erases every file, then writes CASIO's OS of the same version (`src/recover.rs`). It asks for ERASE to be typed.
+  The same steps worked on one real 875 with 02.00 on 22 December 2026, in a separate tool; as part of this app they have only
+  run on the selftest's mock calculator. It can't restore a calculator on its OS ERROR screen. Steps, checks and
+  limits: `docs/ERASE-AND-RESTORE-875.md`.
 - **Add files**: puts notes (.txt, .md), formula sheets (.md), tables (.csv), pictures (.png, .jpg, .bmp) and PDFs
   in CG100+'s Database > My files (USB Flash mode; also from the Apps step). CG100+ 1.0.3 reads its "My files" folder
   itself, so files go there as they are; only PDFs, pictures it can't read and pictures far bigger than its screen

@@ -273,6 +273,9 @@ pub fn run(capture: Option<&str>, dump_dir: Option<&str>) -> i32 {
     check("restore: no unproven image is offered", Kit::ALL.iter().all(|k| k.image_for(Action::Restore).is_ok_and(|n| n.contains("stock"))), String::new());
 
     storage_checks(&mut check);
+    for k in Kit::ALL.into_iter().filter(|k| k.model() == "875") {
+        recover_checks(k, &mut |name: &str, cond: bool, detail: String| check(&format!("{}: {name}", k.tag()), cond, detail));
+    }
     safety_checks(&mut check);
     files_checks(&mut check);
     calclog_checks(&mut check);
@@ -563,6 +566,120 @@ fn storage_checks(check: &mut dyn FnMut(&str, bool, String)) {
         let code = parse(&b[34..]).ok().and_then(|p| p.2).and_then(|d| unescape(&d[8..]).ok()).unwrap_or_default();
         code == [0xD1, 0x02, 0xE0, 0x00, 0x21, 0x02, 0x11, 0x01, 0xAF, 0xFE, 0x00, 0x09, 0xAC, 0x04, 0xA5, 0x9C]
     }, format!("{} B", unstick_blob().len()));
+}
+
+/// Erase and restore (src/recover.rs) on a mock 875 with all 32 MB of flash: the order and the ranges of the
+/// writes, every check on its own, and what a pulled cable leaves behind.
+fn recover_checks(kit: Kit, check: &mut dyn FnMut(&str, bool, String)) {
+    const FLASH: usize = 0x200_0000;
+    let user = (USER_ADDR - 0xA000_0000) as usize;
+    let stock = crate::recover::whole(kit).unwrap();
+    check("recover: CASIO's start-up code for an 875 is the one on a real 875", payload::sha256_hex(&stock[..BOOT_READ]) == crate::recover::SHA_BOOT_875, payload::sha256_hex(&stock[..BOOT_READ]));
+    // After a cut in the OS, or with the flasher left running, no version is known: then 02.20 goes back.
+    let again_kit = crate::recover::kit(None);
+    let stock0 = payload::get(again_kit.stock_image().unwrap()).unwrap();
+    // CASIO's start-up code, a piece that differs per calculator, a jailbroken OS, and files in the wrong layout.
+    let mut base = vec![0xFFu8; FLASH];
+    base[..OS_START].copy_from_slice(&stock[..OS_START]);
+    for (i, b) in base[0x1F000..OS_START].iter_mut().enumerate() {
+        *b = (i as u8) ^ 0x5A;
+    }
+    base[OS_START..OS_END].copy_from_slice(&payload::get(kit.image()).unwrap()[OS_START..]);
+    base[OS_END + 0x1000..OS_END + 0x2000].fill(0x33);
+    for a in (user..FLASH).step_by(0x20000) {
+        base[a..a + 0x1234].fill(0x11);
+    }
+    let base = base;
+    let ver: &[u8] = if kit == Kit::M875 { b"02.00.2202" } else { b"02.20.0202" };
+    let run = |m: &mut MockCalc| {
+        let mut msgs = vec![];
+        job::flash(m, Job::plain(Action::Recover875), true, &mut |x| msgs.push(x));
+        msgs
+    };
+    // Every write command (01 57) sent: its address.
+    let erases = |m: &MockCalc| -> Vec<u32> {
+        m.writes
+            .iter()
+            .filter_map(|w| parse(w).ok())
+            .filter(|(t, st, _)| (*t, *st) == (0x01, 0x57))
+            .map(|(_, _, d)| u32::from_str_radix(std::str::from_utf8(&d.unwrap()[8..16]).unwrap(), 16).unwrap())
+            .collect()
+    };
+    let done = Msg::Done(Action::Recover875, kit);
+    let done0 = Msg::Done(Action::Recover875, again_kit);
+    // The whole flash as it has to end up. Its ID is the image's: the start-up code check covers it.
+    let mut want = base.clone();
+    want[OS_START..OS_END].copy_from_slice(&stock[OS_START..]);
+    want[ID_IN_IMAGE..ID_IN_IMAGE + 6].copy_from_slice(&base[ID_IN_BOOT..ID_IN_BOOT + 6]);
+    want[user..].fill(0xFF);
+    let mut want0 = want.clone();
+    want0[OS_START..ID_IN_IMAGE].copy_from_slice(&stock0[OS_START..ID_IN_IMAGE]);
+    want0[ID_IN_IMAGE + 6..OS_END].copy_from_slice(&stock0[ID_IN_IMAGE + 6..OS_END]);
+
+    let mut m = MockCalc::new(base.clone(), ver, &[1, 2000]);
+    let msgs = run(&mut m);
+    check("recover: 875 -> done", msgs.last() == Some(&done), format!("{:?}", msgs.last()));
+    check("recover: storage blanked and verified first, then the OS, nothing else", m.regions == [(USER_ADDR, USER_LEN), (FLASH_ADDR, OS_END - OS_START)] && erases(&m) == [USER_ADDR, FLASH_ADDR], String::new());
+    check("recover: whole 32 MB as expected, below 0x20000 and 0xB60000-0xC80000 untouched", m.flash == want, String::new());
+    // To compare with the packets of the tool that did it on a real 875.
+    println!("PACKETS recover-{} {} {}", kit.tag(), m.writes.len(), hexsum(&framed(&m.writes)));
+    check("recover: helper lines round trip", msgs.iter().all(|x| Msg::parse(&x.line()).as_ref() == Some(x)), String::new());
+    check("recover: job round trips", Job::from_arg(&Job::plain(Action::Recover875).arg()) == Some(Job::plain(Action::Recover875)), String::new());
+
+    // --- each check alone stops it before the first erase
+    let mut refused = |name: &str, mut m: MockCalc| {
+        let msgs = run(&mut m);
+        let ok = matches!(msgs.last(), Some(Msg::Failed(Why::Refused, s)) if s.contains("Nothing was written"));
+        check(&format!("recover: {name}: refused, nothing erased"), ok && erases(&m).is_empty() && m.writes.last() == Some(&term_err()), format!("{:?}", msgs.last()));
+    };
+    let with = |edit: &dyn Fn(&mut Vec<u8>)| {
+        let mut f = base.clone();
+        edit(&mut f);
+        MockCalc::new(f, ver, &[])
+    };
+    refused("model 876", with(&|f| f[ID_IN_BOOT..ID_IN_BOOT + 3].copy_from_slice(b"876")));
+    refused("one start-up byte differs", with(&|f| f[0x5000] ^= 0xFF));
+    refused("16 MB chip", with(&|f| f.copy_within(..FLASH / 2, FLASH / 2)));
+    refused("02.10", MockCalc::new(base.clone(), b"02.10.0202", &[]));
+    for (name, answer) in [("memory answers always yes", ack()), ("memory answers always no", nak04())] {
+        let mut m = with(&|_| {});
+        m.blind_58 = Some(answer);
+        refused(name, m);
+    }
+    {
+        let mut img = stock.clone();
+        img[0x30_0000] ^= 1;
+        let mut m = with(&|_| {});
+        let r = crate::recover::prepare_with(img, &mut m, std::str::from_utf8(ver).ok(), &base[..BOOT_READ], &mut |_| {});
+        check("recover: another OS image: refused before anything is sent", matches!(r, Err(Fail::Refused(_))) && m.writes.is_empty(), String::new());
+    }
+    {
+        let mut m = with(&|_| {});
+        m.os_error = true;
+        let msgs = run(&mut m);
+        check("recover: OS ERROR screen: stops, nothing erased", matches!(msgs.last(), Some(Msg::Failed(Why::OsError, _))) && erases(&m).is_empty(), String::new());
+    }
+
+    // --- the cable pulled, then another try with the flasher still running, as the app offers it
+    for (part, addr, n, why) in [
+        ("storage", USER_ADDR, 1, Why::WipeCut),
+        ("storage", USER_ADDR, 4940, Why::WipeCut),
+        ("OS", FLASH_ADDR, 1, Why::CutOff),
+        ("OS", FLASH_ADDR, 1440, Why::CutOff),
+        ("OS", FLASH_ADDR, 2879, Why::CutOff),
+    ] {
+        let mut m = with(&|_| {});
+        (m.unplug_after, m.unplug_in) = (Some(n), addr);
+        let msgs = run(&mut m);
+        let cut = matches!(msgs.last(), Some(Msg::Failed(w, _)) if *w == why);
+        // Cut off in the storage: the OS is still there. In the OS: it can't start half written.
+        let state = if addr == USER_ADDR { erases(&m) == [USER_ADDR] && m.flash[..user] == base[..user] } else { m.flash[OS_START..OS_START + 8] == [0xFF; 8] };
+        check(&format!("recover: pulled at {part} packet {n}: {why:?}"), cut && state && m.flash[..OS_START] == base[..OS_START], format!("{:?}", msgs.last()));
+        let mut again = MockCalc::new(m.flash, ver, &[]);
+        again.flasher_running = true;
+        let msgs = run(&mut again);
+        check(&format!("recover: pulled at {part} packet {n}: the next try finishes, no upload"), msgs.last() == Some(&done0) && again.upload.is_empty() && again.flash == want0, format!("{:?}", msgs.last()));
+    }
 }
 
 /// What keeps a write from leaving a calculator without an OS, and gets an OS back on one that has none.
