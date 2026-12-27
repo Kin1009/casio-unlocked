@@ -19,10 +19,15 @@ Read AGENTS.md first: its rules hold here, above all the ones that keep calculat
 
 ## Not finished
 
-- Self-test of the merged code (macOS, quick profile): 619 lines ok, SELFTEST FAILED. The two failures are
-  "os-2.20-cu-875.bin" and "os-2.20-stock-875.bin", "= the 876 image but model ID 875". Cause: the Mac's local
-  payload patches also change the start-up part below 0x20000, which the installer never writes. Remake those
-  patches on the Mac from images made without START (`tools/make-220-875.py`), then run the self-test again.
+- Self-test of the merged code (macOS, quick profile, `storage-875`) FAILED: 9 cases, the rest passed.
+  - "os-2.20-cu-875.bin" and "os-2.20-stock-875.bin", "= the 876 image but model ID 875": the Mac's local payload
+    patches also change the start-up part below 0x20000, which the installer never writes. Remake them on the Mac
+    from images made without START (`tools/make-220-875.py`).
+  - Six "875:" cases, causes not found yet: "jailbreak cut off, pressed again", "restore cut off, pressed again",
+    "Get CG100+ with no OS on it", "15 MB storage from another build: refused" (twice) and "... with no OS: gets an
+    OS, storage not blanked". Either the tests are upstream's for a build without `storage-875`, or the code is
+    wrong. Settle which before touching a calculator with this code, and never loosen a check to make one pass.
+  - "cg100+: a newer list wins over the app's, and still knows the app's version": cause not found yet.
 - No full release build, clippy, build without the feature, Linux build or Windows build since the merge.
 - Not tested on a calculator: Exam Mode refusal, and erase and restore, both on 02.20.
 
