@@ -103,7 +103,8 @@ patch cu/os-2.20-cu-876.bin cu/os-2.20-cu-876-storage.bin os-2.20-cu-876-storage
 # to 875. That spot is outside CASIO's checksum, and the calc's own ID goes over it before a write.
 printf 'CUP1\x00\xb5\xfe\x80\x00\x00\x00\x06875\x00\x00U' > payload/os-2.20-cu-875.bin.patch.raw
 zstd -q -19 -f payload/os-2.20-cu-875.bin.patch.raw -o payload/os-2.20-cu-875.bin.patch.zst
-for f in cu/os-2.20-cu-876.bin:os-2.20-cu-875.bin os-0212/os-2.20-stock-876.bin:os-2.20-stock-875.bin; do
+for f in cu/os-2.20-cu-876.bin:os-2.20-cu-875.bin os-0212/os-2.20-stock-876.bin:os-2.20-stock-875.bin \
+    cu/os-2.20-cu-876-storage.bin:os-2.20-cu-875-storage.bin; do
     { head -c $((0xB5FE80)) "$R/${f%%:*}"; printf '875\x00\x00U'; tail -c +$((0xB5FE87)) "$R/${f%%:*}"; } \
         | sha256sum | sed "s|  .*|  ${f#*:}|" > "payload/${f#*:}.sum"
 done
