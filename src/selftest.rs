@@ -952,7 +952,34 @@ fn files_checks(check: &mut dyn FnMut(&str, bool, String)) {
             check("files: save: a file that can't be read -> error naming it", matches!(r, Err(Fail::Read(ref n, _)) if n == "CGOS.g3a"), format!("{:?}", r.err()));
         }
     }
+    // Reopening with permission, without the password part: the line starts the app, and tells when it died.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = base.join("it's an app");
+        fs::create_dir_all(&dir).unwrap();
+        for (what, body, stays) in [("stays open", "echo \"$HOME|$USER\" > \"$0.env\"; exec sleep 4", true), ("dies at once", "exit 3", false)] {
+            let exe = dir.join(what);
+            fs::write(&exe, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+            let line = crate::device::reopen_line(&exe.to_string_lossy(), "/Users/o'neil", "o'neil");
+            let ok = std::process::Command::new("/bin/sh").args(["-c", &line]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+            check(&format!("permission: reopened app {what} -> {}", if stays { "ok" } else { "error" }), ok == stays, format!("{ok}"));
+            if stays {
+                let env = fs::read_to_string(dir.join("stays open.env")).unwrap_or_default();
+                check("permission: it keeps the person's own home folder", env.trim() == "/Users/o'neil|o'neil", env);
+            }
+        }
+    }
+    check("permission: a Mac needs root to write, nothing else does", crate::device::can_write() == (!cfg!(target_os = "macos") || is_root()), String::new());
     let _ = fs::remove_dir_all(&base);
+}
+
+fn is_root() -> bool {
+    #[cfg(unix)]
+    return unsafe { libc::geteuid() } == 0;
+    #[cfg(not(unix))]
+    return false;
 }
 
 /// The calculator's error log on a plain folder standing in for the calc's drive: what is sent, and that it is

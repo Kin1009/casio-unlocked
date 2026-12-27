@@ -5,8 +5,8 @@
 
 **Help, bug reports and new apps: [join the Discord](https://discord.gg/RHapgDBtj7)**.
 
-The desktop app that jailbreaks the CASIO fx-CG100 / Graph Math+. One Rust binary per platform (Windows 10/11
-x64 and Linux x86_64), with a [GPUI](https://www.gpui.rs) window. It does this:
+The desktop app that jailbreaks the CASIO fx-CG100 / Graph Math+. Rust binaries for Windows 10/11 x64,
+Linux x86_64 and macOS (the tested build is macOS x86_64), with a [GPUI](https://www.gpui.rs) window. It does this:
 
 - **Get CG100+**: the first screen follows from what is plugged in (USB Flash mode), with one button. A calculator with
   nothing on it gets CASIO's OS with the add-in menu hook over CASIO's own OS Update protocol, 15 MB of storage instead
@@ -104,6 +104,10 @@ target/release/casio-unlocked selftest                  # offline: mock calculat
 tools/make-dist.sh                                      # both builds, both selftests (wine), dist/
 ```
 
+On macOS, build with the same `cargo build --release` command. The macOS binary uses
+`rusb` and needs no kernel driver, but writing an OS needs root: press Get permission in the app, or start it with
+`sudo`.
+
 `vendor/gpui` is gpui 0.2.2 with two changes: its Windows shaders are compiled at run time (D3DCompile), so the
 exe builds without fxc.exe, and on Linux its renderer makes a new window surface when the old one is lost.
 `vendor/blade-graphics` is blade-graphics 0.7.1, changed to report a lost surface (ERROR_SURFACE_LOST_KHR, seen on
@@ -119,12 +123,15 @@ At run time, `CU_NO_UPDATE=1` turns off the update check.
 
 ## Layout
 
+`docs/REVERSE-ENGINEERING.md` records what the original CASIO installer does and which checked-in code
+reproduces each part.
+
 - `src/main.rs`: start-up, the `selftest` command, the root helper on Linux.
 - `src/proto.rs`: CASIO's OS Update protocol (packets, sequence, a mock calculator for the selftest).
 - `src/device.rs`, `src/job.rs`: the flash job and its retries; Linux runs it as root through pkexec, over SG_IO
-  (`src/sg.rs`); Windows over SCSI pass-through (`src/spt.rs`).
+  (`src/sg.rs`); Windows over SCSI pass-through (`src/spt.rs`); macOS directly over `rusb` (`src/mac.rs`).
 - `src/payload.rs`: the packed files, their SHA-256 check, which OS image fits which model, the app list.
-- `src/storage.rs`, `src/storage_win.rs`, `src/apps.rs`: USB Flash mode: the drive, free space, copy, eject.
+- `src/storage.rs`, `src/storage_win.rs`, `src/storage_mac.rs`, `src/apps.rs`: USB Flash mode: the drive, free space, copy, eject.
 - `src/myfiles.rs`: Add files: which CG100+ is on the calculator, names it opens, files as they are or converted.
 - `src/cudb.rs`: My files for CG100+ 1.0.0 to 1.0.2: everything converted into \CUDB\, its index merged.
 - `src/layout.rs`, `src/files.rs`: the 15 MB storage: which layout the calculator has, the files saved and put back.
