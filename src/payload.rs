@@ -35,6 +35,12 @@ const FILES: &[(&str, &[u8])] = &[
     zst!("os-2.20-cu-876-storage.bin.patch"),
     #[cfg(feature = "storage-875")]
     zst!("os-2.00-cu-875-storage.bin.patch"),
+    #[cfg(feature = "storage-875")]
+    zst!("os-2.20-stock-875.bin.patch"),
+    #[cfg(feature = "storage-875")]
+    zst!("os-2.20-cu-875.bin.patch"),
+    #[cfg(feature = "storage-875")]
+    zst!("os-2.20-cu-875-storage.bin.patch"),
 ];
 
 /// Files cut out of a built-in file: (name, container, offset). Length comes from SIZES. Both OS images
@@ -58,6 +64,14 @@ const DERIVED: &[(&str, &str, &str)] = &[
     // one calculator; with it, only in an emulator.
     #[cfg(feature = "storage-875")]
     ("os-2.00-cu-875-storage.bin", "os-2.00-cu-875.bin", "os-2.00-cu-875-storage.bin.patch"),
+    // The 875 on 02.20: CASIO's 02.20 is the same for both models except the model marker at 0xB5FE80 (compared
+    // with a dump of a real 875 on 02.20), so these are the 876's images with that marker.
+    #[cfg(feature = "storage-875")]
+    ("os-2.20-stock-875.bin", "os-2.20-cu-876.bin", "os-2.20-stock-875.bin.patch"),
+    #[cfg(feature = "storage-875")]
+    ("os-2.20-cu-875.bin", "os-2.20-cu-876.bin", "os-2.20-cu-875.bin.patch"),
+    #[cfg(feature = "storage-875")]
+    ("os-2.20-cu-875-storage.bin", "os-2.20-cu-876.bin", "os-2.20-cu-875-storage.bin.patch"),
 ];
 
 const SUMS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/payload/SHA256SUMS"));
@@ -150,7 +164,7 @@ pub enum Action {
     /// CASIO's own OS, unmodified.
     Restore,
     /// Model 875 whose OS can't read its storage any more ("File System ERROR"): blanks the storage, then
-    /// writes CASIO's 02.00 (src/recover.rs). Every file on it is lost.
+    /// writes CASIO's own OS of the same version (src/recover.rs). Every file on it is lost.
     Recover875,
 }
 
@@ -186,6 +200,8 @@ pub enum Kit {
     M876,
     /// Old display on 02.00.0202 / 02.00.2202. Patched stock 02.00 + the same clean menu.
     M875,
+    /// Old display on 02.20 (only in storage-875 builds). Same OS code as the 876's, with the 875's marker.
+    M875On220,
 }
 
 impl Kit {
@@ -193,6 +209,7 @@ impl Kit {
         match self {
             Kit::M876 => "os-2.20-cu-876.bin",
             Kit::M875 => "os-2.00-cu-875.bin",
+            Kit::M875On220 => "os-2.20-cu-875.bin",
         }
     }
     /// CASIO's unmodified OS for this model, if one is proven byte for byte (tools/prove-stock.sh).
@@ -201,6 +218,7 @@ impl Kit {
         match self {
             Kit::M876 => Some("os-2.20-stock-876.bin"),
             Kit::M875 => Some("os-2.00-stock-875.bin"),
+            Kit::M875On220 => Some("os-2.20-stock-875.bin"),
         }
     }
     /// The jailbreak OS with 15 MB of storage. The 875's is only in builds with the storage-875 feature, until
@@ -209,6 +227,7 @@ impl Kit {
         match self {
             Kit::M876 => Some("os-2.20-cu-876-storage.bin"),
             Kit::M875 => cfg!(feature = "storage-875").then_some("os-2.00-cu-875-storage.bin"),
+            Kit::M875On220 => cfg!(feature = "storage-875").then_some("os-2.20-cu-875-storage.bin"),
         }
     }
     pub fn image_for(self, a: Action) -> Result<&'static str, String> {
@@ -218,25 +237,46 @@ impl Kit {
                 format!("There's no proven stock OS for model {} in this app yet, so it can't restore it. Nothing was written.", self.model())
             }),
             Action::Recover875 if self == Kit::M875 => Ok("os-2.00-stock-875.bin"),
+            Action::Recover875 if self == Kit::M875On220 => Ok("os-2.20-stock-875.bin"),
             Action::Recover875 => Err("Erase and restore is only for model 875. Nothing was written.".into()),
         }
     }
     pub fn model(self) -> &'static str {
         match self {
             Kit::M876 => "876",
-            Kit::M875 => "875",
+            Kit::M875 | Kit::M875On220 => "875",
         }
     }
     pub fn menu_bin(self) -> &'static str {
         match self {
             Kit::M876 => "menu-876.bin",
-            Kit::M875 => "menu-875.bin",
+            Kit::M875 | Kit::M875On220 => "menu-875.bin",
         }
     }
     pub fn os_label(self) -> &'static str {
         match self {
             Kit::M876 => "02.20",
             Kit::M875 => "02.00",
+            Kit::M875On220 => "02.20",
+        }
+    }
+    /// Which kit an image of ours belongs to, by its name.
+    pub fn from_image(name: &str) -> Kit {
+        match (name.contains("875"), name.contains("2.20")) {
+            (true, true) => Kit::M875On220,
+            (true, false) => Kit::M875,
+            _ => Kit::M876,
+        }
+    }
+    /// For the root helper's text lines.
+    pub fn tag(self) -> &'static str {
+        if self == Kit::M875On220 { "875-220" } else { self.model() }
+    }
+    pub fn from_tag(s: &str) -> Kit {
+        match s {
+            "875-220" => Kit::M875On220,
+            "875" => Kit::M875,
+            _ => Kit::M876,
         }
     }
     /// Both kits carry the clean menu. An 875 is offered CG100+ only: the other apps haven't run on one.
@@ -262,9 +302,12 @@ pub fn pick(model: &[u8], ver: Option<&str>, no_os: bool) -> Result<Kit, String>
         b"876" => Ok(Kit::M876),
         b"875" => match ver {
             Some(v) if v.starts_with("02.00.0202") || v.starts_with("02.00.2202") => Ok(Kit::M875),
+            Some(v) if v.starts_with("02.20.") && cfg!(feature = "storage-875") => Ok(Kit::M875On220),
             // 02.10 on 875: a 02.10 image has never run on an 875 (CG100-KNOWLEDGE 23), so no.
-            Some(v) => Err(ask(format!("Model 875 on {v} isn't supported yet. Only 02.00.0202 and 02.00.2202 are."))),
-            None if no_os && cfg!(feature = "storage-875") => Ok(Kit::M875),
+            Some(v) => Err(ask(format!("Model 875 on {v} isn't supported yet. Only 02.00.0202, 02.00.2202 and 02.20 are."))),
+            // A cut-off write leaves nothing that says which OS it was. The 875's start-up code is the same for
+            // both and takes either, so it goes to the newer one.
+            None if no_os && cfg!(feature = "storage-875") => Ok(Kit::M875On220),
             None => Err(ask("Model 875 didn't report its OS version, so it can't be checked.".into())),
         },
         b"877" => Err(ask("Model 877 isn't supported yet.".into())),

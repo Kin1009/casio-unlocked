@@ -12,7 +12,14 @@ fn hexsum(d: &[u8]) -> String {
 }
 
 /// Jailbreak images, then the stock images Restore writes. Same order as tools/py_packets.py.
-const IMAGES: [&str; 4] = ["os-2.00-cu-875.bin", "os-2.20-cu-876.bin", "os-2.00-stock-875.bin", "os-2.20-stock-876.bin"];
+/// The 875's 02.20 images are only in builds with the storage-875 feature.
+const IMAGES: &[&str] = if cfg!(feature = "storage-875") {
+    &["os-2.00-cu-875.bin", "os-2.20-cu-876.bin", "os-2.00-stock-875.bin", "os-2.20-stock-876.bin", "os-2.20-cu-875.bin", "os-2.20-stock-875.bin"]
+} else {
+    &["os-2.00-cu-875.bin", "os-2.20-cu-876.bin", "os-2.00-stock-875.bin", "os-2.20-stock-876.bin"]
+};
+/// Every kit this build has.
+const KITS: &[Kit] = if cfg!(feature = "storage-875") { &[Kit::M876, Kit::M875, Kit::M875On220] } else { &[Kit::M876, Kit::M875] };
 
 /// CASIO's OS checksum (CG100-KNOWLEDGE 18/19): (stored, computed).
 fn os_checksum(img: &[u8]) -> (u32, u32) {
@@ -52,17 +59,17 @@ pub fn run(capture: Option<&str>, dump_dir: Option<&str>) -> i32 {
 
     // --- every OS image: CASIO's checksum at 0xB5FFF8 holds (the calc stays in OS Update mode otherwise),
     // and each stock image differs from its jailbreak image only in the hook (+ that checksum).
-    for name in IMAGES {
+    for &name in IMAGES {
         let img = payload::get(name).expect("image");
         let (want, got) = os_checksum(&img);
         check(&format!("{name}: OS checksum {got:08X}"), want == got, String::new());
     }
-    for k in [Kit::M876, Kit::M875] {
+    for &k in KITS {
         let (jb, st) = (payload::get(k.image()).unwrap(), payload::get(k.stock_image().unwrap()).unwrap());
         let diff: Vec<usize> = (0..OS_END).filter(|&i| jb[i] != st[i]).collect();
         // The hook block at 0xB00000 (loader stub, then v1pwr's power-off hook at 0xB01000), and the two words
         // v1pwr points at it: SHIFT AC and Auto Power Off (cu-loader tools/make-os.py). Nothing else may change.
-        let sites: [usize; 2] = if k == Kit::M876 { [0x22D444, 0x29C7F0] } else { [0x1D295C, 0x238B2C] };
+        let sites: [usize; 2] = if k != Kit::M875 { [0x22D444, 0x29C7F0] } else { [0x1D295C, 0x238B2C] };
         let allowed = |i: usize| (0x330000..0x3B0000).contains(&i) || (0xB00000..0xB02000).contains(&i) || (0xB5FFF8..0xB5FFFC).contains(&i) || sites.iter().any(|&s| (s..s + 4).contains(&i));
         let hook_only = !diff.is_empty() && diff.iter().all(|&i| allowed(i));
         let outside: Vec<String> = diff.iter().filter(|&&i| !allowed(i)).take(8).map(|i| format!("{i:X}")).collect();
@@ -72,7 +79,7 @@ pub fn run(capture: Option<&str>, dump_dir: Option<&str>) -> i32 {
     // --- Python parity: same setup as cg100_restore.py's selftest, once per built-in image
     // (both jailbreak images, then both stock images for Restore).
     let mut first_writes: Option<Vec<Vec<u8>>> = None;
-    for name in IMAGES {
+    for &name in IMAGES {
         let mut img = payload::get(name).expect("image");
         let id: Vec<u8> = img[ID_IN_IMAGE..ID_IN_IMAGE + 6].to_vec();
         img[ID_IN_BOOT..ID_IN_BOOT + 6].copy_from_slice(&id);
@@ -204,7 +211,10 @@ pub fn run(capture: Option<&str>, dump_dir: Option<&str>) -> i32 {
         b[ID_IN_BOOT..ID_IN_BOOT + 6].copy_from_slice(id);
         flash[..OS_START] == b[..]
     };
-    for (kit, id, ver) in [(Kit::M876, &b"876\0\0\xAA"[..], &b"02.20.0202"[..]), (Kit::M875, b"875\0\0U", b"02.00.0202")] {
+    for (kit, id, ver) in [(Kit::M876, &b"876\0\0\xAA"[..], &b"02.20.0202"[..]), (Kit::M875, b"875\0\0U", b"02.00.0202"), (Kit::M875On220, b"875\0\0U", b"02.20.0202")] {
+        if !KITS.contains(&kit) {
+            continue;
+        }
         let tag = format!("{} on {}", kit.model(), String::from_utf8_lossy(ver));
         let (jb, st) = (payload::get(kit.image()).unwrap(), payload::get(kit.stock_image().unwrap()).unwrap());
         // jailbreak, then restore, then jailbreak again, on one mock calc (the hardware test order)
@@ -244,14 +254,16 @@ pub fn run(capture: Option<&str>, dump_dir: Option<&str>) -> i32 {
         let cut = matches!(msgs.last(), Some(Msg::Failed(Why::CutOff, s)) if s.starts_with("36%"));
         check("restore: cable pulled mid-write -> cut off at 36%", cut, format!("{:?}", msgs.last()));
     }
-    check("restore: no unproven image is offered", [Kit::M876, Kit::M875].iter().all(|k| k.image_for(Action::Restore).is_ok_and(|n| n.contains("stock"))), String::new());
+    check("restore: no unproven image is offered", KITS.iter().all(|k| k.image_for(Action::Restore).is_ok_and(|n| n.contains("stock"))), String::new());
 
-    for k in [Kit::M876, Kit::M875] {
+    for &k in KITS {
         if k.storage_image().is_some() {
-            storage_checks(k, &mut |name: &str, cond: bool, detail: String| check(&format!("{}: {name}", k.model()), cond, detail));
+            storage_checks(k, &mut |name: &str, cond: bool, detail: String| check(&format!("{}: {name}", k.tag()), cond, detail));
         }
     }
-    recover_checks(&mut check);
+    for &k in KITS.iter().filter(|k| k.model() == "875") {
+        recover_checks(k, &mut |name: &str, cond: bool, detail: String| check(&format!("{}: {name}", k.tag()), cond, detail));
+    }
     storage_fallback_checks(&mut check);
     files_checks(&mut check);
     apps_checks(&mut check);
@@ -326,10 +338,14 @@ fn storage_checks(kit: Kit, check: &mut dyn FnMut(&str, bool, String)) {
     let (id, ver, cfg, changed): (&[u8; 6], &[u8], usize, usize) = match kit {
         Kit::M876 => (b"876\0\0\xAA", b"02.20.0202", 0x3A_EF02, 71),
         Kit::M875 => (b"875\0\0U", b"02.00.0202", 0x34_9EAA, 71),
+        Kit::M875On220 => (b"875\0\0U", b"02.20.0202", 0x3A_EF02, 71),
     };
     const FLASH: usize = 0x200_0000;
     let user = (USER_ADDR - 0xA000_0000) as usize;
     let big_name = kit.storage_image().unwrap();
+    // What the same job writes when there is no OS left to say its version: for an 875, always the 02.20 one.
+    let no_os_kit = if kit == Kit::M875 { Kit::M875On220 } else { kit };
+    let (jb0, stock0, big0) = (payload::get(no_os_kit.image()).unwrap(), payload::get(no_os_kit.stock_image().unwrap()).unwrap(), payload::get(no_os_kit.storage_image().unwrap()).unwrap());
     let (jb, stock, big) = (payload::get(kit.image()).unwrap(), payload::get(kit.stock_image().unwrap()).unwrap(), payload::get(big_name).unwrap());
 
     // --- the image
@@ -341,7 +357,7 @@ fn storage_checks(kit: Kit, check: &mut dyn FnMut(&str, bool, String)) {
     // CASIO's layout, 142 in the 15 MB one. With 61 in the 15 MB image, 81 blocks keep old data and the storage
     // takes no files. The rest of the routine is CASIO's, and is the same code on both models.
     let erase = match kit {
-        Kit::M876 => 0x1F_62C6,
+        Kit::M876 | Kit::M875On220 => 0x1F_62C6,
         Kit::M875 => 0x19_B7DE,
     };
     for (what, img, want) in [("jailbreak", &jb, 61), ("CASIO's OS", &stock, 61), ("15 MB image", &big, 142)] {
@@ -424,8 +440,18 @@ fn storage_checks(kit: Kit, check: &mut dyn FnMut(&str, bool, String)) {
     }
 
     // --- an earlier 13 MB test layout is not the 15 MB one: writing over it without blanking is what broke an 875
-    if kit == Kit::M875 {
-        check("storage: the 875 image is the one from pull request 3 with the erase fix", payload::sha256_hex(&big) == "0e61abc0b4df0aa627d9c5989f88e76fdaa99b0391c3e35d475bbc79d2bbd878", String::new());
+    if kit != Kit::M876 {
+        let sha = if kit == Kit::M875 { "0e61abc0b4df0aa627d9c5989f88e76fdaa99b0391c3e35d475bbc79d2bbd878" } else { "30e0a46786192473cb77646c8ff38b6130eb958bfa9c51293ba0cda1b877c6d9" };
+        check("storage: the 875 image is the one that was tested, with the erase fix", payload::sha256_hex(&big) == sha, String::new());
+        // The 875's 02.20 is the 876's: nothing but the model marker and the checksum differs in the OS.
+        if kit == Kit::M875On220 {
+            let k6 = Kit::M876;
+            for (what, a, b) in [("jailbreak", &jb, k6.image()), ("CASIO's OS", &stock, k6.stock_image().unwrap()), ("15 MB image", &big, k6.storage_image().unwrap())] {
+                let b = payload::get(b).unwrap();
+                let off: Vec<usize> = (OS_START..OS_END).filter(|&i| a[i] != b[i] && !(0xB5_FE80..0xB5_FE86).contains(&i) && !(0xB5_FFF8..0xB5_FFFC).contains(&i)).collect();
+                check(&format!("storage: {what}: the 876's 02.20 but for the model marker"), off.is_empty(), format!("{} other bytes", off.len()));
+            }
+        }
         let cg = payload::get("CGOS.g3a").unwrap();
         let part = &cg[cg.len() / 2..cg.len() / 2 + 256];
         check("storage: no CG100+ inside the 875 image, the flash after our loader hook is as in the jailbreak", !big.windows(256).any(|w| w == part) && big[0xB0_0400..0xB2_0000] == jb[0xB0_0400..0xB2_0000], String::new());
@@ -441,7 +467,7 @@ fn storage_checks(kit: Kit, check: &mut dyn FnMut(&str, bool, String)) {
             let msgs = go(&mut m, job(a, st, Some(Layout::Other), true), true);
             check(&format!("storage: 13 MB -> {what}: whole storage blanked, then the OS"), matches!(msgs.last(), Some(Msg::Done(..))) && m.regions == [WIPE, OS] && wiped(&m) && os_is(&m, to), format!("{:?}", msgs.last()));
         }
-        for (what, from, j, to) in [("13 -> 15 MB", &b13, job(jail, true, Some(Layout::Other), true), &big), ("15 -> 4.7 MB", &big, job(jail, false, Some(Layout::Big), true), &jb), ("15 MB -> CASIO's OS", &big, job(rest, false, Some(Layout::Big), true), &stock)] {
+        for (what, from, j, to, to0) in [("13 -> 15 MB", &b13, job(jail, true, Some(Layout::Other), true), &big, &big0), ("15 -> 4.7 MB", &big, job(jail, false, Some(Layout::Big), true), &jb, &jb0), ("15 MB -> CASIO's OS", &big, job(rest, false, Some(Layout::Big), true), &stock, &stock0)] {
             for at in [1, 1500, USER_LEN / CHUNK - 1] {
                 let mut m = calc(from, ver, Some(Data::Big));
                 (m.unplug_after, m.unplug_in) = (Some(at), USER_ADDR);
@@ -460,7 +486,7 @@ fn storage_checks(kit: Kit, check: &mut dyn FnMut(&str, bool, String)) {
                 m.flasher_running = true;
                 let again = Job { known: Known { seen: Some(j.want()), saved: true }, ..j };
                 let msgs = go(&mut m, again, true);
-                check(&format!("storage: {what}, cut at packet {at} of the OS: storage already blank; again: finished"), matches!(cut.last(), Some(Msg::Failed(Why::CutOff, _))) && blank && wiped(&m) && os_is(&m, to) && matches!(msgs.last(), Some(Msg::Done(..))), format!("{:?} {:?}", cut.last(), msgs.last()));
+                check(&format!("storage: {what}, cut at packet {at} of the OS: storage already blank; again: finished"), matches!(cut.last(), Some(Msg::Failed(Why::CutOff, _))) && blank && wiped(&m) && os_is(&m, to0) && matches!(msgs.last(), Some(Msg::Done(..))), format!("{:?} {:?}", cut.last(), msgs.last()));
             }
         }
     }
@@ -560,10 +586,10 @@ fn storage_checks(kit: Kit, check: &mut dyn FnMut(&str, bool, String)) {
         m.flasher_running = true;
         // As the window sends it after a cut off write.
         let msgs = go(&mut m, job(jail, true, Some(Layout::Big), true), true);
-        check("storage: ... pressed again (flasher still running): the OS, storage already blank", matches!(msgs.last(), Some(Msg::Done(..))) && m.regions == [OS] && os_is(&m, &big) && wiped(&m), format!("{:?}", msgs.last()));
+        check("storage: ... pressed again (flasher still running): the OS, storage already blank", matches!(msgs.last(), Some(Msg::Done(..))) && m.regions == [OS] && os_is(&m, &big0) && wiped(&m), format!("{:?}", msgs.last()));
 
         // A plain write that was cut off: its files are still there, and the same write keeps them.
-        for (what, data, j, img) in [("plain jailbreak", Data::Stock, job(jail, false, None, false), &jb), ("storage unlock", Data::Big, job(jail, true, None, false), &big)] {
+        for (what, data, j, img) in [("plain jailbreak", Data::Stock, job(jail, false, None, false), &jb0), ("storage unlock", Data::Big, job(jail, true, None, false), &big0)] {
             let mut m = no_os(Some(data));
             let before = m.flash.clone();
             let msgs = go(&mut m, j, true);
@@ -612,23 +638,26 @@ fn storage_checks(kit: Kit, check: &mut dyn FnMut(&str, bool, String)) {
 
 /// Erase and restore (src/recover.rs) on a mock 875 with all 32 MB of flash: the order and the ranges of the
 /// writes, every check on its own, and what a pulled cable leaves behind.
-fn recover_checks(check: &mut dyn FnMut(&str, bool, String)) {
+fn recover_checks(kit: Kit, check: &mut dyn FnMut(&str, bool, String)) {
     const FLASH: usize = 0x200_0000;
     let user = (USER_ADDR - 0xA000_0000) as usize;
-    let stock = payload::get("os-2.00-stock-875.bin").unwrap();
+    let stock = payload::get(kit.stock_image().unwrap()).unwrap();
+    // After a cut in the OS, or with the flasher left running, no version is known: then 02.20 goes back.
+    let again_kit = crate::recover::kit(None);
+    let stock0 = payload::get(again_kit.stock_image().unwrap()).unwrap();
     // CASIO's start-up code, a piece that differs per calculator, a jailbroken OS, and files in the wrong layout.
     let mut base = vec![0xFFu8; FLASH];
     base[..OS_START].copy_from_slice(&stock[..OS_START]);
     for (i, b) in base[0x1F000..OS_START].iter_mut().enumerate() {
         *b = (i as u8) ^ 0x5A;
     }
-    base[OS_START..OS_END].copy_from_slice(&payload::get("os-2.00-cu-875.bin").unwrap()[OS_START..]);
+    base[OS_START..OS_END].copy_from_slice(&payload::get(kit.image()).unwrap()[OS_START..]);
     base[OS_END + 0x1000..OS_END + 0x2000].fill(0x33);
     for a in (user..FLASH).step_by(0x20000) {
         base[a..a + 0x1234].fill(0x11);
     }
     let base = base;
-    let ver = b"02.00.2202";
+    let ver: &[u8] = if kit == Kit::M875 { b"02.00.2202" } else { b"02.20.0202" };
     let run = |m: &mut MockCalc| {
         let mut msgs = vec![];
         job::flash(m, Job::plain(Action::Recover875), true, &mut |x| msgs.push(x));
@@ -643,12 +672,16 @@ fn recover_checks(check: &mut dyn FnMut(&str, bool, String)) {
             .map(|(_, _, d)| u32::from_str_radix(std::str::from_utf8(&d.unwrap()[8..16]).unwrap(), 16).unwrap())
             .collect()
     };
-    let done = Msg::Done(Action::Recover875, Kit::M875);
+    let done = Msg::Done(Action::Recover875, kit);
+    let done0 = Msg::Done(Action::Recover875, again_kit);
     // The whole flash as it has to end up. Its ID is the image's: the start-up code check covers it.
     let mut want = base.clone();
     want[OS_START..OS_END].copy_from_slice(&stock[OS_START..]);
     want[ID_IN_IMAGE..ID_IN_IMAGE + 6].copy_from_slice(&base[ID_IN_BOOT..ID_IN_BOOT + 6]);
     want[user..].fill(0xFF);
+    let mut want0 = want.clone();
+    want0[OS_START..ID_IN_IMAGE].copy_from_slice(&stock0[OS_START..ID_IN_IMAGE]);
+    want0[ID_IN_IMAGE + 6..OS_END].copy_from_slice(&stock0[ID_IN_IMAGE + 6..OS_END]);
 
     let mut m = MockCalc::new(base.clone(), ver, &[1, 2000]);
     let msgs = run(&mut m);
@@ -656,7 +689,7 @@ fn recover_checks(check: &mut dyn FnMut(&str, bool, String)) {
     check("recover: storage blanked and verified first, then the OS, nothing else", m.regions == [(USER_ADDR, USER_LEN), (FLASH_ADDR, OS_END - OS_START)] && erases(&m) == [USER_ADDR, FLASH_ADDR], String::new());
     check("recover: whole 32 MB as expected, below 0x20000 and 0xB60000-0xC80000 untouched", m.flash == want, String::new());
     // To compare with the packets of the tool that did it on a real 875.
-    println!("PACKETS recover-875 {} {}", m.writes.len(), hexsum(&framed(&m.writes)));
+    println!("PACKETS recover-{} {} {}", kit.tag(), m.writes.len(), hexsum(&framed(&m.writes)));
     check("recover: helper lines round trip", msgs.iter().all(|x| Msg::parse(&x.line()).as_ref() == Some(x)), String::new());
     check("recover: job round trips", Job::from_arg(&Job::plain(Action::Recover875).arg()) == Some(Job::plain(Action::Recover875)), String::new());
 
@@ -684,7 +717,7 @@ fn recover_checks(check: &mut dyn FnMut(&str, bool, String)) {
         let mut img = stock.clone();
         img[0x30_0000] ^= 1;
         let mut m = with(&|_| {});
-        let r = crate::recover::prepare_with(img, &mut m, Some("02.00.2202"), &base[..BOOT_READ], &mut |_| {});
+        let r = crate::recover::prepare_with(img, &mut m, std::str::from_utf8(ver).ok(), &base[..BOOT_READ], &mut |_| {});
         check("recover: another OS image: refused before anything is sent", matches!(r, Err(Fail::Refused(_))) && m.writes.is_empty(), String::new());
     }
     {
@@ -712,7 +745,7 @@ fn recover_checks(check: &mut dyn FnMut(&str, bool, String)) {
         let mut again = MockCalc::new(m.flash, ver, &[]);
         again.flasher_running = true;
         let msgs = run(&mut again);
-        check(&format!("recover: pulled at {part} packet {n}: the next try finishes, no upload"), msgs.last() == Some(&done) && again.upload.is_empty() && again.flash == want, format!("{:?}", msgs.last()));
+        check(&format!("recover: pulled at {part} packet {n}: the next try finishes, no upload"), msgs.last() == Some(&done0) && again.upload.is_empty() && again.flash == want0, format!("{:?}", msgs.last()));
     }
 }
 

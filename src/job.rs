@@ -124,7 +124,7 @@ impl Msg {
             Msg::Ev(Event::WriteStarted) => "write".into(),
             Msg::Ev(Event::Progress(n, t)) => format!("progress {n} {t}"),
             Msg::Ev(Event::Verified) => "verified".into(),
-            Msg::Done(a, k) => format!("done {} {}", k.model(), a.tag()),
+            Msg::Done(a, k) => format!("done {} {}", k.tag(), a.tag()),
             Msg::Failed(w, s) => format!("failed {} {}", w.tag(), clean(s)),
         }
     }
@@ -145,7 +145,7 @@ impl Msg {
             "verified" => Msg::Ev(Event::Verified),
             "done" => {
                 let (k, a) = rest.split_once(' ')?;
-                Msg::Done(Action::from_tag(a)?, if k == "875" { Kit::M875 } else { Kit::M876 })
+                Msg::Done(Action::from_tag(a)?, Kit::from_tag(k))
             }
             "failed" => {
                 let (w, s) = rest.split_once(' ').unwrap_or((rest, ""));
@@ -168,7 +168,7 @@ pub fn prepare(
     ev: &mut dyn FnMut(Event),
 ) -> proto::R<(Kit, Write)> {
     if job.action == Action::Recover875 {
-        return Ok((Kit::M875, crate::recover::prepare(tr, ver, boot, ev)?));
+        return Ok((crate::recover::kit(ver), crate::recover::prepare(tr, ver, boot, ev)?));
     }
     let found = if ask { layout::probe(tr, boot)? } else { Found::Unknown };
     let k = payload::pick(&boot[proto::ID_IN_BOOT..], ver, matches!(found, Found::NoOs(_))).map_err(Fail::Refused)?;
@@ -202,7 +202,7 @@ pub fn prepare(
 /// lets it through on 02.00, or with no OS when the flasher read its ID). Any other calculator gets the normal
 /// jailbreak, with no error (an 876 on another version is on 02.20 after it, and the next Jailbreak makes it 15 MB).
 pub fn plain_unless_220(job: Job, k: Kit, on_220: bool, ev: &mut dyn FnMut(Event)) -> Job {
-    if !job.storage || (k.storage_image().is_some() && (on_220 || k == Kit::M875)) {
+    if !job.storage || (k.storage_image().is_some() && (on_220 || k != Kit::M876)) {
         return job;
     }
     ev(Event::Status(format!("15 MB storage: not for model {}{}, so the normal jailbreak", k.model(), if on_220 { "" } else { " off 02.20" })));

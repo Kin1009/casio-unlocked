@@ -779,8 +779,8 @@ impl Installer {
             Msg::Ev(Event::Version(v)) => self.version = Some(v),
             Msg::Ev(Event::Model(m)) => self.model = Some(m),
             Msg::Ev(Event::Image(i)) => {
-                self.kit = Some(if i.contains("875") { Kit::M875 } else { Kit::M876 });
-                self.big_image = [Kit::M876, Kit::M875].iter().any(|k| Some(i.as_str()) == k.storage_image());
+                self.kit = Some(Kit::from_image(&i));
+                self.big_image = [Kit::M876, Kit::M875, Kit::M875On220].iter().any(|k| Some(i.as_str()) == k.storage_image());
             }
             Msg::Ev(Event::WipeStarted) => (self.writing, self.wiping) = (true, true),
             Msg::Ev(Event::WriteStarted) => (self.writing, self.wiping) = (true, false),
@@ -1649,7 +1649,7 @@ fn flash_error(why: Why, text: &str, action: Action, saved: Option<&Saved>) -> (
         ),
         Why::OsError => (
             "OS ERROR screen.".into(),
-            format!("The calculator has no working OS, but it can be saved. Unplug the cable, plug it back in, and press Rescue: it clears a fault that blocks the cable on this screen. Nothing is erased.{safe}"),
+            format!("The calculator has no working OS, but there is a way to try. Unplug the cable, press RESTART on the back so it shows OS ERROR again, plug the cable in, and press Rescue: it clears a fault that blocks the cable on this screen. Nothing is erased.{safe}"),
         ),
         Why::WipeCut => {
             let (pct, why) = at();
@@ -2055,7 +2055,7 @@ impl Installer {
             },
             Step::Confirm => (
                 "This erases the whole calculator.".into(),
-                "For a model 875 on 02.00 that starts but says File System ERROR. Every file on it is deleted, and Casio's own OS 02.00 is written. That can't be undone.".into(),
+                "For a model 875 on 02.00 or 02.20 that starts but says File System ERROR. Every file on it is deleted, and Casio's own OS of the same version is written. That can't be undone.".into(),
                 none,
             ),
             Step::Files => self.files_screen(),
@@ -2161,7 +2161,7 @@ impl Installer {
             ),
             Step::Done if self.action == Action::Recover875 && !self.apps_only => (
                 "Casio's OS is back.".into(),
-                "The calculator checked both parts: the storage is empty and OS 02.00 is written. Unplug the cable. If the screen stays blank, press RESTART on the back. If it asks to initialise, choose Initialize All. Add-ins won't run until you jailbreak again.".into(),
+                "The calculator checked both parts: the storage is empty and Casio's own OS is written. Unplug the cable. If the screen stays blank, press RESTART on the back. If it asks to initialise, choose Initialize All. Add-ins won't run until you jailbreak again.".into(),
                 none,
             ),
             Step::Done if self.apps_only => (
@@ -2352,7 +2352,7 @@ impl Installer {
                     .child("Legacy storage (4.7 MB)")
                     .child(div().text_size(px(13.)).line_height(px(18.)).text_color(rgb(GREY)).child(
                         if cfg!(feature = "storage-875") {
-                            "Keeps the storage the calculator came with. Without it, a model 876 on 02.20 or 875 on 02.00 gets 15 MB. Safest for an 875: tick this. 15 MB isn't fully tested on one."
+                            "Keeps the storage the calculator came with. Without it, a model 876 on 02.20, or an 875 on 02.00 or 02.20, gets 15 MB. Safest for an 875: tick this. 15 MB isn't fully tested on one."
                         } else {
                             "Keeps the storage the calculator came with. Without it, a model 876 on 02.20 gets 15 MB."
                         },
@@ -2724,7 +2724,7 @@ impl Installer {
                 link.opacity(0.5)
             }))
             .child(div().flex_1().min_w_0().child(
-                "Only for a model 875 that says File System ERROR. Deletes every file on it and puts Casio's OS 02.00 back. Choose OS Update for this.",
+                "Only for a model 875 that says File System ERROR. Deletes every file on it and puts Casio's own OS back. Choose OS Update for this.",
             ))
     }
 
