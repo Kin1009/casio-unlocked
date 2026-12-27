@@ -2,10 +2,10 @@
 
 ## When to use it
 
-For an fx-CG100 model 875 on OS 02.00.0202 or 02.00.2202 that still starts, but stops at **File System ERROR**
+For an fx-CG100 model 875 on OS 02.00.0202, 02.00.2202 or 02.20 that still starts, but stops at **File System ERROR**
 because its storage was written in another layout. Mac only.
 
-**It deletes every file on the calculator** and writes CASIO's own OS 02.00. It does not work from the **OS ERROR**
+**It deletes every file on the calculator** and writes CASIO's own OS of the same version. It does not work from the **OS ERROR**
 screen, and refuses every other model and version.
 
 ## How to use it
@@ -25,7 +25,7 @@ To run every check without writing: `sudo target/release/casio-unlocked dryrun r
 
 `src/recover.rs` stops before the first erase unless all of this is true:
 
-- the OS image is CASIO's 02.00, by a SHA-256 pinned in the source, and its own checksum is right;
+- the OS image is CASIO's 02.00 or 02.20, by a SHA-256 pinned in the source, and its own checksum is right;
 - the calculator is an 875 on a supported version, and its first 64 KiB equal CASIO's;
 - its flasher answers memory checks truthfully (one right sum, one wrong sum), and the chip is 32 MB.
 

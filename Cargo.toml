@@ -69,5 +69,5 @@ blade-graphics = { path = "vendor/blade-graphics" }
 # further: FILE says what is plugged in ("none", "os", "link" or "flash SIZE FOLDER") and an OS write is only played
 # (tools/fake-calc.py walks the window through a first install and an update that way).
 fake-drive = []
-# 15 MB storage for model 875 on 02.00 and 02.20. Run on one real 875 on 02.20 (27 Dec 2026), not yet on 02.00.
+# 15 MB storage for model 875 on 02.00 too: not yet run on a calculator with the erase fix. (On 02.20 every build has it.)
 storage-875 = []

@@ -31,8 +31,7 @@ The calculator appears as `07cf:6101`/`07cf:6102` in OS Update mode, `07cf:6103`
 
 - Linux: `src/sg.rs` sends vendor SCSI C0/C1/C2 over SG_IO; `src/usbfs.rs` owns the CG100+ vendor link.
 - Windows: `src/spt.rs` sends the same CDBs through `IOCTL_SCSI_PASS_THROUGH_DIRECT`.
-- macOS: `src/mac.rs` uses `rusb` for the C0/C1/C2 USB mass-storage commands, and `src/mac_link.rs` uses
-  `rusb` for the CG100+ `ff/77` link. `src/storage_mac.rs` uses `/Volumes` plus `diskutil` for USB Flash.
+- macOS: `src/mac.rs` uses `rusb` for the C0/C1/C2 USB mass-storage commands. `src/storage_mac.rs` uses `/Volumes` plus `diskutil` for USB Flash.
 
 The timing constants and retries are documented in `src/spt.rs` and `src/device.rs`: the bootcode polls at
 400 ms, the flasher after reconnect at 20 ms, and a pre-write failure is retried up to four times total.
@@ -51,13 +50,6 @@ written to the computer, and checked; `mpm.bin` is restored first so an interrup
 
 `src/cudb.rs` converts notes, sheets, tables, pictures and PDFs into CG100+'s `Database > My files` format
 and writes `INDEX.TXT` last, so an interrupted copy leaves the old index intact.
-
-## CG100+ cable update
-
-`src/link.rs` implements the add-in's `putstat` / `putb` / `putc` / `pute` protocol. `pute` has no answer:
-CG100+ closes the link, replaces `CGOS.g3a` in 32 KiB parts, records the result in `PUTLAST.TXT` and exits
-with 3; the menu restarts it. Packed uploads are capped at 900 KiB because larger malloc blocks collided
-with memory the OS still used.
 
 ## Validation lines
 

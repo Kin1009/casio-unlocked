@@ -1,63 +1,43 @@
 # Handoff: the 875 on OS 02.20, on top of Casio Unlocked 2.0.2
 
-27 Dec 2026. Branch `os220-875-v2`. Work in progress, not ready for a pull request. Delete this file before one.
+27 Dec 2026. Branch `claude/project-thread-fsz7wb`, which goes on from `os220-875-v2` (4cbffd7). Ready but for the steps
+below. Delete this file and `tools/handoff-875-payload.py` before the pull request.
 Read AGENTS.md first: its rules hold here, above all the ones that keep calculators alive.
 
 ## State
 
-- Merged with upstream 2.0.2 (5d175ac).
-- `--features storage-875`: model 875 on OS 02.20 gets the jailbreak with 15 MB storage, restore, and erase and restore.
-- macOS: root through the system's password window, a lock so only one copy writes, no sleep during a write.
-- `CGEACT.CGP` (eActivity's own part file) is no longer taken for a stray CG100+ part.
-- `tools/make-220-875.py` makes the 875's 02.20 images from the 876 ones in a real payload.
+- Upstream is still at 2.0.2 (5d175ac): nothing to merge, 27 Dec 2026, 13:25 UTC.
+- An 875 on 02.20 gets the 15 MB storage in every build. `--features storage-875` only adds the one for 02.00.
+- An 875 with no OS gets 02.20. With files left in the 4.7 MB storage it gets the 4.7 MB OS, which keeps them.
+- eActivity is in Games and apps: `CGEACT.CGP`, then `EACT.g3a`. CG100+ never removes `CGEACT.CGP`.
+- Erase and restore: the payload's 02.20 for an 875 has an 876's start-up code, so the calculator's is compared with the one
+  in CASIO's 02.00 for the 875. Its hash is pinned as read off a real 875; the self-test compares the two.
 
-## Checked
+## Checked, on Linux
 
-- Compiles on macOS with `storage-875` (quick profile), 2 warnings.
-- 15 MB on OS 02.20 was flashed on one real 875 with a build from before this merge.
-- The merged code has not been run on a calculator.
+- Release build (stub payload) and clippy with and without `storage-875`: no new warnings. Windows: compiles.
+- Self-test with a made-up payload (made-up apps, menu, flasher and 02.00; pins of the real files replaced): passed, 550
+  checks, 636 with `storage-875`. This says nothing about the real files.
 
-## Not finished
+## Not checked
 
-- Self-test of the merged code (macOS, quick profile, `storage-875`): the first full run had 9 failed cases.
-  - Six "875:" cases expected what a build without `storage-875` does. The tests now follow the build, and passed in
-    a second run that was not finished when this was written.
-  - Still failing: "os-2.20-cu-875.bin" and "os-2.20-stock-875.bin", "= the 876 image but model ID 875". The Mac's
-    local payload patches also change the start-up part below 0x20000, which the installer never writes. Remake them on
-    the Mac from images made without START (`tools/make-220-875.py`).
-  - Still failing: "cg100+: a newer list wins over the app's, and still knows the app's version". Probably the Mac's
-    local payload list, which says 2.0.1 where `packaging/cgplus/built-in.json` says 2.0.0. Not confirmed.
-  - The six cases have not been run in a build without `storage-875`.
-- No full release build, clippy, build without the feature, Linux build or Windows build since the merge.
-- Not tested on a calculator: Exam Mode refusal, and erase and restore, both on 02.20.
+- Self-test with the real payload. Windows self-test (Wine crashes in the container used). macOS build of this commit.
+- Nothing of this branch has been run on a calculator. 15 MB on 02.20 was flashed on a real 875 with an earlier build.
 
-## Next steps
+## On the Mac, in this order
 
-1. Linux: release build and clippy, with and without `storage-875`. Cross-build for Windows. Fix what is new.
-2. Warnings on macOS: `run_helper` (src/device.rs) and `REOPEN_WITHIN` (src/proto.rs) are unused there; `cfg` them.
-3. Self-test case: updating CG100+ must never list `CGEACT.CGP` in `plan(...).remove`.
-4. Apps list: CG100+ installs `CGOS.g3a` with every `.CGP` part; eActivity installs `EACT.g3a` with `CGEACT.CGP`.
-   Check room on the calculator for all the files before copying. Needs self-test cases.
-5. With the real payload: finish `selftest`, and look at every changed screen.
-6. Before any pull request: fetch upstream again and look for newer commits.
-
-## Build on Linux from a clean clone
-
-    sudo apt install libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev \
-      libfreetype-dev libx11-xcb-dev libxcb1-dev
-    tools/stub-payload.sh
-    cargo build --release
-    cargo build --release --features storage-875
-    cargo clippy --release
-
-`target/release/casio-unlocked selftest` needs the real payload, so with the stub it can't be run.
+1. `git fetch fork && git merge --ff-only fork/claude/project-thread-fsz7wb`
+2. Build eActivity (`./build.sh eactivity` in cg100-plus), then `python3 -I tools/handoff-875-payload.py .../cg100-plus/eactivity`.
+   It mends payload/ (checks 1 and 2 of the old list), adds eActivity and puts the hash of the flashed image into
+   `src/selftest.rs`. It stops without changing anything if the image isn't the flashed one. Commit src/selftest.rs.
+3. For the newest CG100+ inside the app: build it with `CG_WITH_GIAC=1` (`cgplus-list.py` refuses one without giac), then
+   `tools/pack-payload.sh cgplus BUILD DATE NEWS...`. The app takes the list on the net when its version is the same or
+   later: to install this CG100+ and not upstream's, its version has to be higher. That script uses GNU sed.
+4. `cargo build --release && target/release/casio-unlocked selftest`, and once more with `--features storage-875`.
+   Both have to say SELFTEST PASSED. Never loosen a check for it.
+5. Look for new commits upstream, delete this file and the script, open the pull request.
 
 ## Not in this repo, on purpose
 
 `payload/` with CASIO's OS images, the flasher, the menu and the apps; calculator dumps; the emulator's test data; the
 built CG100+ and eActivity files. Never commit or upload them.
-
-## Back on the Mac
-
-The Mac's checkout already holds this branch and its `payload/`. `git fetch fork`, then
-`git merge --ff-only fork/os220-875-v2`, and run the self-test there.

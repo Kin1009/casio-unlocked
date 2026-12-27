@@ -308,7 +308,7 @@ fn rescue() -> Msg {
 
 /// Runs `self --helper <arg>` (through pkexec unless `direct`) and hands each stdout line to `on_line`,
 /// which returns true for a final result. Returns (got a result, exit status), or Err if it didn't start.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn run_helper(arg: &str, direct: bool, on_line: &mut dyn FnMut(&str) -> bool) -> Result<(bool, Option<i32>), String> {
     use std::io::BufRead;
     use std::process::{Command, Stdio};

@@ -2,8 +2,9 @@
 """Makes the 875's OS 02.20 images from this payload's 876 ones: unlocked, unlocked with 15 MB storage, and stock.
 Only the model marker differs. Makes files only; never talks to a calculator.
 Usage: python3 -I make-220-875.py PAYLOAD_DIR OUT_DIR [START]   (the outputs contain CASIO's OS: never commit or share them)
-START: a file whose first 128 KiB is a real 875's start-up part, only needed to run the images in an emulator. The
-installer never writes that part; without it, the 876 image's own bytes stay there."""
+The installer doesn't need these files: it makes its own (src/payload.rs, DERIVED), the same but for START.
+START: a file whose first 128 KiB is a real 875's start-up part, only needed to run the images in an emulator. Never put an
+image made with it in payload/. The installer never writes that part; without it, the 876 image's own bytes stay there."""
 import hashlib, struct, subprocess, sys
 P, OUT = sys.argv[1:3]
 START = open(sys.argv[3], "rb").read() if len(sys.argv) > 3 else None

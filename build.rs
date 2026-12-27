@@ -1,5 +1,5 @@
-/// The CG100+ files in payload/ (CGOS*.g3a and the CG*.CGP parts, not eActivity's CGEACT.CGP), as a table for src/payload.rs: which there are
-/// follows from packaging/cgplus/built-in.json (tools/pack-payload.sh), so a new part needs no change in the source.
+/// The CG100+ files in payload/ (CGOS*.g3a and the CG*.CGP parts, but for eActivity's CGEACT.CGP), as a table for
+/// src/payload.rs: which there are follows from packaging/cgplus/built-in.json (tools/pack-payload.sh), so a new part needs no change in the source.
 fn cgplus_files() {
     let root = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let mut names: Vec<String> = std::fs::read_dir(root.join("payload"))

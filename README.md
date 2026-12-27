@@ -10,17 +10,18 @@ Linux x86_64 and macOS (the tested build is macOS x86_64), with a [GPUI](https:/
 
 - **Get CG100+**: the first screen follows from what is plugged in (USB Flash mode), with one button. A calculator with
   nothing on it gets CASIO's OS with the add-in menu hook over CASIO's own OS Update protocol, 15 MB of storage instead
-  of 4.7 MB (model 876 on 02.20; its files are copied to the computer first and put back after), and CG100+. Open the
+  of 4.7 MB (on 02.20; its files are copied to the computer first and put back after), and CG100+. Open the
   menu on the calculator with HOME, then TOOLS.
 - **Update, add, repair CG100+**: in USB Flash mode, without writing the OS. The app reads a small list
   (`cgplus.json`: version, what's new, each file's size and SHA-256) from CG100+'s latest release and fetches only the
   files it doesn't have. Without internet it uses the CG100+ inside the app.
 - **Choose parts**: which parts of CG100+ are on the calculator.
-- **Games and apps**: copies them to a calculator that has the menu, without writing the OS.
+- **Games and apps**: copies them to a calculator that has the menu, without writing the OS. eActivity goes on with its
+  part file `CGEACT.CGP`; an update of CG100+ leaves that file alone.
 - **Storage size**, **Restore stock OS** (CASIO's unmodified OS; files on the calculator stay) and **Rescue**.
-- **Erase and restore** (Mac, model 875 on 02.00 only): for a calculator that starts but says File System ERROR, from
-  OS Update mode. Erases every file, then writes CASIO's 02.00 (`src/recover.rs`). It asks for ERASE to be typed.
-  The same steps worked on one real 875 on 22 December 2026, in a separate tool; as part of this app they have only
+- **Erase and restore** (Mac, model 875 on 02.00 or 02.20): for a calculator that starts but says File System ERROR, from
+  OS Update mode. Erases every file, then writes CASIO's OS of the same version (`src/recover.rs`). It asks for ERASE to be typed.
+  The same steps worked on one real 875 with 02.00 on 22 December 2026, in a separate tool; as part of this app they have only
   run on the selftest's mock calculator. It can't restore a calculator on its OS ERROR screen. Steps, checks and
   limits: `docs/ERASE-AND-RESTORE-875.md`.
 - **Add files**: puts notes (.txt, .md), formula sheets (.md), tables (.csv), pictures (.png, .jpg, .bmp) and PDFs
@@ -33,10 +34,10 @@ If a flash stops before anything is written (on Windows usually error 55, a calc
 the app waits and tries again by itself, up to 3 more times. It never retries once the write has started.
 
 **Supported:** model 876 on any OS version. Model 875 (the older screen) on CASIO's OS 02.00, 02.10 or 02.20 is
-**experimental**: CG100+ runs on it, but expect bugs, and its storage stays 4.7 MB. Builds made
-with `--features storage-875` give it 15 MB, from 02.00 (stays on 02.00) or 02.20 (stays on 02.20). The 02.20 one was
-installed on a real 875 on 27 December 2026; the 02.00 one is not proven on one. Other models and versions are refused
-before anything is written.
+**experimental**: CG100+ runs on it, but expect bugs. On 02.20 it gets 15 MB of storage, as an 876 does: installed on one
+real 875 on 27 December 2026. On 02.10 it gets 02.20 first and can have the 15 MB after that. On 02.00 the storage stays
+4.7 MB; builds made with `--features storage-875` have a 15 MB image for 02.00 too, which isn't proven on a calculator.
+Other models and versions are refused before anything is written.
 
 ## Questions
 
@@ -106,21 +107,20 @@ freetype). The Windows exe cross-builds from Linux with mingw:
 cargo build --release                                   # Linux
 CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
   cargo build --release --target x86_64-pc-windows-gnu  # Windows exe
-cargo build --release --features storage-875            # macOS/Linux with 15 MB for model 875
+cargo build --release --features storage-875            # with the unproven 15 MB for model 875 on 02.00
 target/release/casio-unlocked selftest                  # offline: mock calculator, no device needed
-cargo run --release --features storage-875 -- selftest          # offline, 875 feature on
 tools/make-dist.sh                                      # both builds, both selftests (wine), dist/
 ```
 
-On macOS, build with the same `cargo build --release --features storage-875` command. The macOS binary uses
+On macOS, build with the same `cargo build --release` command. The macOS binary uses
 `rusb` and needs no kernel driver, but writing an OS needs root: press Get permission in the app, or start it with
 `sudo`. The update check is off by default in local builds if
 `CU_NO_UPDATE=1` is set.
 
-The `storage-875` feature adds the 875's 15 MB image and lets an 875 with no OS be repaired. An
-earlier build of that image has run on a real 875. The current one, where the calculator's own Initialize All
-erases all 142 storage blocks instead of 61, has only run in an emulator, and the
-876's image with the same fix has only been checked by the selftest; say so in any PR or bug report. Details: `docs/ERASE-AND-RESTORE-875.md`.
+The `storage-875` feature only adds the 15 MB image for an 875 on 02.00. An earlier build of that image has run on a real
+875. The current one, where the calculator's own Initialize All erases all 142 storage blocks instead of 61, has only run
+in an emulator, and the 876's image with the same fix has only been checked by the selftest; say so in any PR or bug
+report. Details: `docs/ERASE-AND-RESTORE-875.md`.
 
 `vendor/gpui` is gpui 0.2.2 with two changes: its Windows shaders are compiled at run time (D3DCompile), so the
 exe builds without fxc.exe, and on Linux its renderer makes a new window surface when the old one is lost.
