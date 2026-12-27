@@ -102,6 +102,8 @@ fn main() {
         Some("fromcalc") => fromcalc::cli(&args[1..]),
         #[cfg(feature = "fake-drive")]
         Some("calclog") => calclog::cli(&args[1..]),
+        #[cfg(feature = "fake-drive")]
+        Some("copytest") => cgplus::copytest(std::path::Path::new(&args[1])),
         #[cfg(target_os = "linux")]
         Some("drivetest") => storage::drivetest(),
         Some("--helper") => {

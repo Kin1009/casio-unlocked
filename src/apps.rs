@@ -64,7 +64,7 @@ pub fn look(root: &Path, free: u64) -> Look {
 /// `look` for a drive of `total` bytes (the selftest's folders stand in for both sizes).
 pub fn look_sized(root: &Path, free: u64, total: u64) -> Look {
     let big = is_big(total);
-    let on_drive = fs::read(root.join("mpm.bin")).ok();
+    let on_drive = files::read_drive(&root.join("mpm.bin")).ok();
     let menu = payload::menu_kind(on_drive.as_deref());
     let menu_is = ["menu-876.bin", "menu-875.bin"]
         .into_iter()
@@ -73,11 +73,11 @@ pub fn look_sized(root: &Path, free: u64, total: u64) -> Look {
     for name in all_names() {
         let Ok(m) = fs::metadata(root.join(name)) else { continue };
         // Only read a file back when its size already matches one of ours.
-        let same = name != "mpm.bin" && m.len() == payload::size(name) && fs::read(root.join(name)).ok().zip(payload::get(name).ok()).is_some_and(|(a, b)| a == b);
+        let same = name != "mpm.bin" && m.len() == payload::size(name) && files::read_drive(&root.join(name)).ok().zip(payload::get(name).ok()).is_some_and(|(a, b)| a == b);
         have.push((name, m.len(), same));
     }
     let old_loader = on_drive.as_deref().is_some_and(payload::old_loader);
-    let cgos = fs::read(root.join(cgplus::CORE)).ok();
+    let cgos = files::read_drive(&root.join(cgplus::CORE)).ok();
     let fmt = myfiles::format_for(cgos.as_deref());
     let plus = cgplus::read_calc(root, cgos.as_deref(), on_drive.as_deref());
     Look { free, menu, have, menu_is, total, files: vec![], big, old_loader, fmt, myfiles: myfiles::read_drive(root), plus }

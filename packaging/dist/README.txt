@@ -1,4 +1,4 @@
-Casio Unlocked 2.0.2, for the fx-CG100 / Graph Math+ (model 876; model 875, the older screen, is experimental).
+Casio Unlocked 2.0.3, for the fx-CG100 / Graph Math+ (model 876; model 875, the older screen, is experimental).
 Plug in the calculator and choose USB Flash on it. The first screen shows what fits it, with one red button:
 Get CG100+: for a calculator with nothing on it yet. It gets CG100+, an add-in menu (HOME, then TOOLS) and 15 MB of storage
   instead of 4.7 MB. You plug in 3 times (USB Flash: your files are copied to this computer; OS Update: the OS is written;

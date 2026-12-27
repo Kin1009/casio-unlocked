@@ -1,7 +1,7 @@
 //! The calc's FAT drive in USB Flash mode (4.7 MB, or 15 MB with the storage unlock): find it, copy files, eject and power it off.
 
+use crate::files;
 use std::fs;
-use std::io::Write;
 use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -42,7 +42,7 @@ pub fn extra(name: &str, new: u64, old: Option<u64>) -> u64 {
 pub fn bytes_needed(root: &Path, files: &[Copy]) -> u64 {
     files
         .iter()
-        .filter(|f| !fs::read(root.join(&f.name)).is_ok_and(|d| d == f.data))
+        .filter(|f| !files::read_drive(&root.join(&f.name)).is_ok_and(|d| d == f.data))
         .map(|f| extra(&f.name, f.data.len() as u64, fs::metadata(root.join(&f.name)).ok().map(|m| m.len())))
         .sum()
 }
@@ -51,7 +51,7 @@ pub fn bytes_needed(root: &Path, files: &[Copy]) -> u64 {
 pub fn copy_all(root: &Path, files: &[Copy], progress: &mut dyn FnMut(usize, usize)) -> anyhow::Result<()> {
     for (i, f) in files.iter().enumerate() {
         let dst = root.join(&f.name);
-        if fs::read(&dst).is_ok_and(|d| d == f.data) {
+        if files::read_drive(&dst).is_ok_and(|d| d == f.data) {
             progress(i + 1, files.len());
             continue;
         }
@@ -60,11 +60,11 @@ pub fn copy_all(root: &Path, files: &[Copy], progress: &mut dyn FnMut(usize, usi
             let _ = fs::remove_file(&bak);
             fs::rename(&dst, &bak)?;
         }
-        let mut out = fs::File::create(&dst)?;
-        out.write_all(&f.data)?;
+        let mut out = files::create_drive(&dst)?;
+        files::write_calc(&mut out, &f.data)?;
         out.sync_all()?;
         drop(out);
-        anyhow::ensure!(fs::read(&dst)? == f.data, "{} did not read back the same", f.name);
+        anyhow::ensure!(files::read_drive(&dst)? == f.data, "{} did not read back the same", f.name);
         progress(i + 1, files.len());
     }
     sync_dir(root);

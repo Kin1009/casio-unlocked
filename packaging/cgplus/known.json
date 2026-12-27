@@ -54,5 +54,9 @@
  {
   "version": "2.0.0",
   "sha256": "2ce20fc5d2c39ac5ec4ba4602a70e4fd6d8b419df3dde6b6ea15d77f5ae36875"
+ },
+ {
+  "version": "2.0.1",
+  "sha256": "7545fcc485cbd2802bc3eb34296cc775f0b0098c67c788006f259f3a72be8461"
  }
 ]
