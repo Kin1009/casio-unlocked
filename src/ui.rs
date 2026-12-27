@@ -1036,7 +1036,7 @@ impl Installer {
             }
             Msg::Ev(Event::Image(i)) => {
                 self.kit = Some(Kit::from_image(&i).unwrap_or(Kit::M876));
-                self.big_image = Some(i.as_str()) == Kit::M876.storage_image();
+                self.big_image = Kit::ALL.iter().any(|k| Some(i.as_str()) == k.storage_image());
             }
             Msg::Ev(Event::WipeStarted) => (self.writing, self.wiping) = (true, true),
             Msg::Ev(Event::WriteStarted) => (self.writing, self.wiping) = (true, false),
@@ -2068,7 +2068,7 @@ fn flash_error(why: Why, text: &str, action: Action, go: &str, saved: Option<&Sa
             let (pct, why) = at();
             (
                 format!("Stopped at {pct}%."),
-                format!("The calculator still has its old OS, but its storage is empty.{safe}\n>Unplug the cable. If the calculator says \"one moment please\", let it finish. Plug it back in, choose OS Update, and press {go} again.\nFile System ERROR on it? Choose Initialize All.\n~It stopped while the storage was being blanked, before the OS was touched.\n~({why})"),
+                format!("The calculator still has its old OS, but its storage is empty.{safe}\n>Unplug the cable. If the calculator says \"one moment please\", let it finish. Plug it back in, choose OS Update, and press {go} again.\nFile System ERROR on it? Don't choose Initialize All: OS Update still works from there.\n~It stopped while the storage was being blanked, before the OS was touched.\n~({why})"),
             )
         }
         Why::CutOff => {
@@ -2586,9 +2586,9 @@ impl Installer {
     /// On the Done screen: what the storage is now, when it's worth saying.
     fn storage_line(&self) -> String {
         match (self.kit, self.big_image) {
-            (Some(Kit::M876), true) => " The storage is 15 MB now.".into(),
+            (Some(_), true) => " The storage is 15 MB now.".into(),
             // Not on 02.20 before this write, so it got the normal jailbreak. It is on 02.20 now.
-            (Some(Kit::M876), false) if self.storage_on => "\nThe storage stayed 4.7 MB this time, because the calculator wasn't on OS 02.20 yet. Now it is: Storage size on the first screen makes it 15 MB.".into(),
+            (Some(Kit::M876 | Kit::M875Os220), false) if self.storage_on => "\nThe storage stayed 4.7 MB this time, because the calculator wasn't on OS 02.20 yet. Now it is: Storage size on the first screen makes it 15 MB.".into(),
             _ => String::new(),
         }
     }
