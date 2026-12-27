@@ -965,7 +965,6 @@ fn safety_checks(check: &mut dyn FnMut(&str, bool, String)) {
     check("hold: a crash waits for the write to end, signals don't stop it", free && waiting && waited >= Duration::from_millis(250) && got.len() == 2, format!("{waited:?}"));
 }
 
-/// Copying the calculator's files off and back, on plain folders standing in for its drive.
 /// 1.0.0: the 15 MB storage is Jailbreak's default. A calculator that can't take it gets the normal jailbreak: no
 /// error, its files untouched, and it says so in the log.
 fn storage_fallback_checks(check: &mut dyn FnMut(&str, bool, String)) {
@@ -997,6 +996,7 @@ fn storage_fallback_checks(check: &mut dyn FnMut(&str, bool, String)) {
     }
 }
 
+/// Copying the calculator's files off and back, on plain folders standing in for its drive.
 fn files_checks(check: &mut dyn FnMut(&str, bool, String)) {
     use crate::files::{self, Fail};
     use std::fs;

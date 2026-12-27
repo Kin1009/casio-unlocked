@@ -1,7 +1,7 @@
 # Handoff: the 875 on OS 02.20, on top of Casio Unlocked 2.0.2
 
 27 Dec 2026. Branch `claude/project-thread-fsz7wb`, which goes on from `os220-875-v2` (4cbffd7). Ready but for the steps
-below. Delete this file and `tools/handoff-875-payload.py` before the pull request.
+below.
 Read AGENTS.md first: its rules hold here, above all the ones that keep calculators alive.
 
 ## State
@@ -30,12 +30,26 @@ Read AGENTS.md first: its rules hold here, above all the ones that keep calculat
 2. Build eActivity (`./build.sh eactivity` in cg100-plus), then `python3 -I tools/handoff-875-payload.py .../cg100-plus/eactivity`.
    It mends payload/ (checks 1 and 2 of the old list), adds eActivity and puts the hash of the flashed image into
    `src/selftest.rs`. It stops without changing anything if the image isn't the flashed one. Commit src/selftest.rs.
-3. For the newest CG100+ inside the app: build it with `CG_WITH_GIAC=1` (`cgplus-list.py` refuses one without giac), then
-   `tools/pack-payload.sh cgplus BUILD DATE NEWS...`. The app takes the list on the net when its version is the same or
+3. For the newest CG100+ inside the app: its default build has no giac, which is meant, so
+   `CG_NO_GIAC=1 tools/pack-payload.sh cgplus BUILD DATE NEWS...` (without it `cgplus-list.py` refuses a build that lacks giac). The app takes the list on the net when its version is the same or
    later: to install this CG100+ and not upstream's, its version has to be higher. That script uses GNU sed.
 4. `cargo build --release && target/release/casio-unlocked selftest`, and once more with `--features storage-875`.
    Both have to say SELFTEST PASSED. Never loosen a check for it.
-5. Look for new commits upstream, delete this file and the script, open the pull request.
+5. Copy the hash from step 2 (`TESTED_875_220` in `src/selftest.rs`) into branch `875-storage`, or into `main` if that is merged,
+   and push. Then run the self-test there too: every branch below has to pass it with the real payload, on `main` with all merged.
+
+## Pull requests
+
+This branch stays as it is, for the Mac. The same work is split into pull requests inside Kin1009/casio-unlocked, each merged once
+Kin approves it. After the self-test above has passed on `main`, and when Kin says so, one goes from there to upstream.
+
+- `875-storage`: 15 MB and the jailbreak on 02.20. Its self-test fails until the hash is in.
+- `eactivity`: needs EACT.g3a and CGEACT.CGP in payload/ (step 2).
+- `macos`: only compiled for Linux and Windows so far; build it on the Mac.
+- `erase-restore`: on top of `macos`.
+
+The four together are this branch without the 15 MB image for 02.00 (`storage-875`), which isn't proven on a calculator, and
+without this file and its script.
 
 ## Not in this repo, on purpose
 

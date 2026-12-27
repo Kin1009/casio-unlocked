@@ -16,7 +16,7 @@
 
 packaging/cgplus/os.json ({"why": "...", "small": false, "loaders": [...]}) goes into both lists: a calculator whose
 add-in menu is one of these loaders has an OS that is too old, and the app writes the OS too. BUILD/os.json, if there is
-one, is used in its place. A build without CGGIAC.CGP (exact calculus, 15 MB storage) is refused: it is part of CG100+.
+one, is used in its place. A build without CGGIAC.CGP (exact calculus, 15 MB storage) is refused, unless CG_NO_GIAC=1 says that is meant.
 
 packaging/cgplus/known.json holds the SHA-256 of every core that was ever released, so an old one is recognised."""
 import hashlib
@@ -107,8 +107,8 @@ def make(build, date, news, entry):
             sys.exit(f"cgplus-list.py: {name} isn't the one parts.json describes")
         return entry(name)
 
-    if all(p["file"] != "CGGIAC.CGP" for p in pj["parts"]):
-        sys.exit("cgplus-list.py: this build has no CGGIAC.CGP")
+    if all(p["file"] != "CGGIAC.CGP" for p in pj["parts"]) and os.environ.get("CG_NO_GIAC") != "1":
+        sys.exit("cgplus-list.py: this build has no CGGIAC.CGP (CG_NO_GIAC=1 if that's meant)")
     core = pj["core"]
     with open(os.path.join(build, core["file"]), "rb") as f:
         m = re.search(rb"CGSET:([0-9a-f]{8})", f.read())
