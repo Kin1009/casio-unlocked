@@ -118,11 +118,13 @@ pub fn show() {
             let _ = std::process::Command::new("xdg-open").arg(d).spawn();
         }
     }
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(p).spawn();
 }
 
 /// Opens a folder in the file manager.
 pub fn open_folder(p: &std::path::Path) {
-    let app = if cfg!(windows) { "explorer" } else { "xdg-open" };
+    let app = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" };
     let _ = std::process::Command::new(app).arg(p).spawn();
 }
 

@@ -255,6 +255,12 @@ struct Installer {
     more: bool,
     /// The Discord was asked for on this screen: its address is shown. True: and copied.
     asked: Option<bool>,
+    /// May this app write to a calculator in OS Update mode? On a Mac that takes root, checked at start.
+    allowed: bool,
+    /// The Mac's password prompt is open (or the app is reopening after it): its result comes here.
+    admin_rx: Option<Receiver<Result<(), String>>>,
+    /// Why it didn't reopen, in a few words.
+    admin_msg: Option<String>,
 }
 
 impl Installer {
@@ -341,11 +347,16 @@ impl Installer {
             list_h: 200.,
             more: false,
             asked: None,
+            allowed: device::can_write(),
+            admin_rx: None,
+            admin_msg: None,
         };
+        log::line(&format!("permission to write in OS Update mode: {}", if me.allowed { "yes" } else { "no" }));
         if let Ok(d) = std::env::var("CU_DEMO") {
             let all: Vec<&str> = d.split(',').collect();
             let d = all[DEMO_AT.load(Ordering::Relaxed) % all.len()];
             log::line(&format!("demo: {d}"));
+            me.allowed |= !d.starts_with("noadmin");
             me.demo(d);
         } else {
             if let Ok(from) = std::env::var("CU_UPDATED_FROM") {
@@ -371,6 +382,9 @@ impl Installer {
             s.on_flash(Msg::Ev(Event::Image(Kit::M876.image().into())));
         };
         match d {
+            "noadmin" => self.usb = Usb::None,
+            "noadmin-found" => self.usb = Usb::Update,
+            "noadmin-restore" => (self.usb, self.step) = (Usb::Update, Step::Restore),
             "restoring" => {
                 self.action = Action::Restore;
                 self.step = Step::Flash;
@@ -772,6 +786,7 @@ impl Installer {
 
     fn tick(&mut self, cx: &mut Context<Self>) {
         self.ticks += 1;
+        self.poll_admin(cx);
         let mut got = false;
         while let Ok((p, fmt, r)) = self.file_rx.try_recv() {
             if let Some(f) = self.my_files.iter_mut().find(|f| f.path == p && f.fmt == fmt && matches!(f.state, FileState::Reading)) {
@@ -1234,6 +1249,9 @@ impl Installer {
 
     /// The OS ERROR rescue: frees the calculator's USB so the next write can get in.
     fn start_rescue(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.allowed {
+            return;
+        }
         log::line("pressed Rescue");
         self.step = Step::Flash;
         self.error = None;
@@ -1268,6 +1286,11 @@ impl Installer {
     }
 
     fn write_os(&mut self, cx: &mut Context<Self>) {
+        // The buttons ask for permission first, so this isn't reached without it.
+        if !self.allowed {
+            log::line("no permission to write in OS Update mode: nothing started");
+            return;
+        }
         self.step = Step::Flash;
         self.error = None;
         self.fail = None;
@@ -1284,6 +1307,67 @@ impl Installer {
         let job = self.job();
         log::line(&format!("pressed {} ({})", self.go_label(), job.arg()));
         self.flash_rx = Some(device::start_flash(job));
+        cx.notify();
+    }
+
+    /// This page leads to an OS write (or a rescue), and macOS won't let the app send one yet: its button asks for that first.
+    /// Up front, because the app reopens then and forgets what it was doing.
+    fn asks_admin(&self) -> bool {
+        !self.allowed
+            && self.error.is_none()
+            && match self.step {
+                Step::Connect => matches!(self.home(), cgplus::Home::First | cgplus::Home::OsMode | cgplus::Home::NeedsOs(_)),
+                Step::Restore | Step::Storage | Step::Rescue => true,
+                _ => false,
+            }
+    }
+
+    fn admin_acts(&self, cx: &mut Context<Self>) -> Acts {
+        let b = button("admin", "Get permission");
+        Acts::main(if self.admin_rx.is_some() || self.self_updating() { dim(b) } else { b.on_click(cx.listener(Self::start_admin)) })
+    }
+
+    /// Under the words of a page whose button is Get permission.
+    fn admin_note(&self) -> Option<gpui::Div> {
+        self.asks_admin().then(|| {
+            small(match (&self.admin_msg, self.admin_rx.is_some()) {
+                (_, true) => "Type your Mac password in the macOS window. This app then reopens by itself.".to_string(),
+                (Some(m), _) => format!("The app didn't get permission: {m}. Press Get permission to try again."),
+                _ => "macOS needs your password before this app can write to the calculator. The app then reopens by itself. Nothing is written until you press the next button.".to_string(),
+            })
+            .text_color(white())
+        })
+    }
+
+    /// Reopens this app as root, through the Mac's own password prompt. This window closes once the new one runs.
+    fn start_admin(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.flashing || self.copying || self.admin_rx.is_some() || self.self_updating() || self.demo {
+            return;
+        }
+        log::line("pressed Get permission");
+        self.admin_msg = None;
+        self.admin_rx = Some(device::reopen_as_admin());
+        cx.notify();
+    }
+
+    fn poll_admin(&mut self, cx: &mut Context<Self>) {
+        let Some(rx) = &self.admin_rx else { return };
+        let r = match rx.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("the password prompt didn't open".into()),
+        };
+        self.admin_rx = None;
+        match r {
+            Ok(()) => {
+                log::line("reopened with permission; closing this window");
+                cx.quit();
+            }
+            Err(e) => {
+                log::line(&format!("not reopened: {e}"));
+                self.admin_msg = Some(e);
+            }
+        }
         cx.notify();
     }
 
@@ -2720,6 +2804,7 @@ impl Installer {
             Step::Plus if !self.go => self.ticks_notes(),
             Step::Plus => self.note_875().into_iter().collect(),
             Step::MyFiles => self.files_notes(),
+            Step::Restore | Step::Storage | Step::Rescue => self.admin_note().into_iter().collect(),
             Step::Apps if self.apps_only || self.drive.is_some() => {
                 let (line, warn) = self.space_line();
                 let nomenu = self.apps_only && self.look.as_ref().is_some_and(|l| l.menu == Menu::Missing);
@@ -2778,7 +2863,7 @@ impl Installer {
                     Acts::main(dim(copy))
                 };
                 a.maybe(self.apps_only || self.step == Step::MyFiles, || back(cx))
-                    .maybe(self.step == Step::Apps && self.apps_only && self.usb == Usb::Update, || button_outline("menu-only", "Add-in menu only").on_click(cx.listener(Self::start_jailbreak)))
+                    .maybe(self.step == Step::Apps && self.apps_only && self.usb == Usb::Update && self.allowed, || button_outline("menu-only", "Add-in menu only").on_click(cx.listener(Self::start_jailbreak)))
             }
             Step::Files | Step::Ready => {
                 let a = if self.step == Step::Ready {

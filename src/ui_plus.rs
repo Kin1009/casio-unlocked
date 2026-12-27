@@ -415,6 +415,10 @@ impl Installer {
     pub(super) fn home_acts(&self, cx: &mut Context<Self>) -> Acts {
         let h = self.home();
         let free = !self.self_updating();
+        let more = |cx: &mut Context<Self>| button_outline("more", "Games and more").on_click(cx.listener(|this, _, _, cx| this.open_page(Step::More, cx)));
+        if self.asks_admin() {
+            return self.admin_acts(cx).maybe(free, || more(cx));
+        }
         let main = self.home_label().map(|t| if free { button("main", t).on_click(cx.listener(Self::press_main)) } else { dim(button("main", t)) });
         let wait = match h {
             Home::Plug => Some("Waiting for the calculator"),
@@ -428,9 +432,7 @@ impl Installer {
         Acts { main, wait, more: vec![] }
             .maybe(has && self.list.choices(self.on_big()), || button_outline("parts", "Your subjects").on_click(cx.listener(Self::open_parts)))
             .maybe(matches!(h, Home::Current(_)), || button_outline("mine", "Add files").on_click(cx.listener(Self::start_myfiles)))
-            .maybe(free, || button_outline("more", "Games and more").on_click(cx.listener(|this, _, _, cx| {
-                this.open_page(Step::More, cx);
-            })))
+            .maybe(free, || more(cx))
     }
 
     /// Under the first screen's words: what's new, and whether it is the newest.
@@ -448,7 +450,7 @@ impl Installer {
         });
         // In USB Flash mode an 875 with the menu can't be told from an 876 that lacks CG100+.
         let model = matches!(h, Home::Add | Home::NeedsOs(_)).then(|| self.maybe_875()).flatten();
-        news.into_iter().chain(model).chain(net.map(|t| small(t.replace("It's the newest", &format!("{} is the newest CG100+", self.list.version))))).chain(self.fetched_line()).chain(self.self_up_line(cx)).collect()
+        self.admin_note().into_iter().chain(news).chain(model).chain(net.map(|t| small(t.replace("It's the newest", &format!("{} is the newest CG100+", self.list.version))))).chain(self.fetched_line()).chain(self.self_up_line(cx)).collect()
     }
 
     /// The older screen, as the OS step said it; or, after a restart of the app, the last calculator that was met.
@@ -765,6 +767,9 @@ impl Installer {
 
 
     pub(super) fn page_acts(&self, cx: &mut Context<Self>) -> Acts {
+        if self.asks_admin() {
+            return self.admin_acts(cx);
+        }
         if self.usb != Usb::Update {
             return Acts::wait(if self.step == Step::Rescue { "Waiting for the calculator" } else { "Waiting for OS Update" });
         }
