@@ -1,50 +1,69 @@
-//! The window: Connect, Flash, Apps, Done (Restore: Connect, Flash, Done; Add apps: Connect, Apps, Done).
-//! A write that changes the storage layout has the files around it: Save files, Flash, Files back (layout.rs).
-//! Jailbreak makes the storage 15 MB by default (model 876 on 02.20; any other calculator quietly gets the
-//! normal jailbreak). "Legacy storage" on the first screen keeps 4.7 MB.
+//! The window. The first screen (src/ui_plus.rs) shows what is plugged in and the one thing to do about it.
+//! Around an OS write: Save files, Write, Files back, then CG100+ (or, for the menu alone, Apps).
 //! Black, white text, one red accent.
 
 use crate::apps::{self, Look};
+use crate::calclog;
+use crate::cgplus::{self, Got, List, Net};
 use crate::cudb;
 use crate::device::{self, Usb};
 use crate::files::{self, Saved};
+use crate::find::{self, Hit, Query};
+use crate::fromcalc;
 use crate::job::{Job, Msg, Why};
 use crate::layout::{Known, Layout};
-use crate::link::{self, UpEv, UpFail, UpMsg};
 use crate::log;
-use crate::payload::{self, APPS, Action, Kit, Menu};
+use crate::myfiles::{self, Format};
+use crate::payload::{APPS, Action, Kit, Menu};
 use crate::proto::Event;
 use crate::storage::{self, Drive};
 use crate::update::{self, Latest};
+pub(crate) use look::seconds_left;
 use gpui::{
     App, Application, Bounds, ClickEvent, ExternalPaths, Context, FocusHandle, FontWeight, Hsla, Image, ImageFormat, KeyDownEvent, SharedString,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, img, prelude::*, px, relative, rgb, size,
 };
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+#[path = "ui_look.rs"]
+mod look;
+#[path = "ui_open.rs"]
+mod open;
+#[path = "ui_plus.rs"]
+mod plus;
+use look::{Acts, Btn, Cable, Shot, button, button_outline, dim, link, small, word};
 
 const RED: u32 = 0xff1a08;
 const RED_HOVER: u32 = 0xff4a3a;
-const TRACK: u32 = 0x262626;
 /// Secondary text: descriptions, credits, the space line.
 const GREY: u32 = 0x9a9a9a;
-fn restore_line() -> String {
-    format!("Puts Casio's own OS back. {RESTORE_NOTE}")
-}
-
 /// The one line about what Restore leaves behind.
-const RESTORE_NOTE: &str = "Your files stay. Add-ins won't run until you jailbreak again.";
-/// What has to be typed before Erase and restore may start.
-const ERASE: &str = "ERASE";
-/// Only a Mac has done this to a real 875, so only a Mac offers it.
-const CAN_RECOVER: bool = cfg!(target_os = "macos");
+const RESTORE_NOTE: &str = "Your files stay. CG100+ and other add-ins won't run until you get CG100+ again.";
+/// Where people get help (look::help, the Done screens, More). Opened only when pressed.
+const DISCORD: &str = "https://discord.gg/RHapgDBtj7";
 const ICON: &[u8] = include_bytes!("../assets/icon-128.png");
+
+/// What has to be typed before Erase and restore starts.
+const ERASE: &str = "ERASE";
+/// Erase and restore (a model 875 whose storage is broken) has only been tried from a Mac.
+const CAN_RECOVER: bool = cfg!(target_os = "macos");
 
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum Step {
+    /// The first screen: what is plugged in, and the one thing to do about it.
     Connect,
-    /// Erase and restore: says what is lost, and waits for ERASE to be typed.
+    /// Everything else the app does, a line each.
+    More,
+    /// CG100+: its parts to tick, then (`go`) fetching and copying it.
+    Plus,
+    /// Small pages from the first screen's bottom row.
+    Restore,
+    Storage,
+    Rescue,
+    /// Erase and restore: what it does, and ERASE to type before it starts.
     Confirm,
     /// USB Flash mode: copy the calculator's files to this computer, because the write blanks its storage.
     Files,
@@ -54,34 +73,24 @@ enum Step {
     /// USB Flash mode again: the files go back.
     PutBack,
     Apps,
-    /// Update CG100+: its own screen, over the cable or in USB Flash mode.
-    Update,
+    /// Add files (1.0.3): the person's own files into CG100+'s My files, in USB Flash mode, nothing else.
+    MyFiles,
     Done,
 }
 
-/// How Update CG100+ gets the file there.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Route {
-    /// CG100+ is open with the cable in: it receives the file over its own link, saves it and restarts.
-    Cable,
-    /// USB Flash mode: the file is copied to the drive, read back and the drive ejected.
-    Flash,
-}
+/// The Done screens' one line about My files (with an Add files button beside Quit).
+const MINE_LINE: &str = "\n~Add files puts your notes, tables, pictures and PDFs in CG100+ > Database > My files.";
 
-/// Where a cable update is.
-#[derive(Clone, Copy, PartialEq)]
-enum Phase {
-    Asking,
-    Sending(usize, usize),
-    /// Seconds since the last part went (the demo sets it; a real run counts from `up_t`).
-    Saving(u64),
-}
+/// Said on every screen that starts an OS write.
+const BATTERIES: &str = "\n!Put in fresh batteries first and keep the cable in. If they run out or it comes out during the write, the calculator is left without an OS.";
 
 /// Leaving CG100+ for USB Flash mode, in one sentence.
-const TO_FLASH: &str = "Press HOME on the calculator to leave CG100+, unplug the cable, plug it back in, and choose USB Flash.";
+const TO_FLASH: &str = "Press HOME on the calculator to leave CG100+, unplug the cable, plug it back in, and press OK for USB Flash.";
 
 enum CopyMsg {
     Progress(usize, usize),
+    /// Seconds the whole bar should take, from what real calculators took.
+    Took(f32),
     /// My files: this many of the person's own files went into \CUDB\.
     MyFiles(usize),
     /// Save files: all of them are on this computer, checked.
@@ -90,20 +99,40 @@ enum CopyMsg {
     Back,
     /// Saving or putting back stopped: headline, body, and what the log gets (no file names in it).
     FilesFailed(String, String, String),
-    /// Update CG100+: the calculator already had this one; nothing was written.
-    Same,
     Ejecting,
     Failed(String, String, bool),
     Done,
 }
 
-/// One of the person's own files in the Apps step's My files list.
+/// One of the person's own files in the My files list (Add files, or the Apps step's panel).
 struct MyFile {
     path: std::path::PathBuf,
     /// Its file name, shown while it's read and when it can't be added.
     name: String,
     state: FileState,
+    /// The form it was converted for (the calculator's CG100+ decides: src/myfiles.rs).
+    fmt: Format,
 }
+
+/// v200notefind: the search box over the file list (src/find.rs).
+#[derive(Default)]
+struct Find {
+    typed: String,
+    /// What `mine` and `calc` were worked out from.
+    key: String,
+    /// Where each of my_files, and of the calculator's own (Installer::calc_files), has the words. None: not shown.
+    mine: Vec<Option<Hit>>,
+    calc: Vec<Option<Hit>>,
+    /// The box was on the last screen: it takes the keys from the moment it comes.
+    open: bool,
+    /// The texts on the calculator, read after its drive was; and how to have the reading stop.
+    words: Vec<(String, String)>,
+    rx: Option<Receiver<Vec<(String, String)>>>,
+    stop: Arc<AtomicBool>,
+}
+
+/// A converted file coming back from the worker thread.
+type FileDone = (std::path::PathBuf, Format, Result<cudb::Item, String>);
 
 enum FileState {
     Reading,
@@ -123,6 +152,9 @@ enum SelfUp {
     /// This run was started by an update from that version.
     Updated(String),
 }
+
+/// Which of CU_DEMO's states is shown.
+static DEMO_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 struct Installer {
     step: Step,
@@ -173,31 +205,63 @@ struct Installer {
     copying: bool,
     /// My files: notes, sheets, tables, pictures and PDFs to copy with the apps (src/cudb.rs).
     my_files: Vec<MyFile>,
-    /// The Apps step shows the My files panel instead of the app list.
-    files_view: bool,
+    find: Find,
+    find_keys: FocusHandle,
     /// Why the file chooser didn't open, shown on the panel.
     files_msg: Option<String>,
-    file_tx: std::sync::mpsc::Sender<(std::path::PathBuf, Result<cudb::Item, String>)>,
-    file_rx: Receiver<(std::path::PathBuf, Result<cudb::Item, String>)>,
+    file_tx: std::sync::mpsc::Sender<FileDone>,
+    file_rx: Receiver<FileDone>,
+    /// Add files was chosen on the first screen (or on Done): the My files step, no apps.
+    mine_mode: bool,
     /// How many of them the last copy put on the calculator.
     files_copied: usize,
+    /// v110files: tables back from the calculator (src/fromcalc.rs), read with the drive; the files copied to this
+    /// computer this session, and where they went.
+    fetch_rx: Option<Receiver<fromcalc::Fetched>>,
+    fetched: Vec<String>,
+    fetch_folder: Option<std::path::PathBuf>,
     eject_only: bool,
-    /// Update CG100+ was chosen on the first screen.
-    up_mode: bool,
-    /// The cable update while it runs (Linux helper).
-    up_rx: Option<Receiver<UpMsg>>,
-    up_phase: Phase,
-    /// When the saving began, for the clock on screen.
-    up_t: Option<Instant>,
-    /// Why the cable isn't used any more this session (it failed once): USB Flash then.
-    up_cable_off: Option<String>,
-    up_by_cable: bool,
-    up_same: bool,
+    /// The newest CG100+ there is, and how the app knows.
+    list: List,
+    net: Net,
+    list_rx: Option<Receiver<Result<List, Net>>>,
+    /// The ticks, once someone has touched them. None: worked out from the drive (cgplus::picks).
+    ticks_on: Option<cgplus::Ticks>,
+    /// The page was answered: CG100+ is told the subjects.
+    tell: bool,
+    /// CG100+ with an OS write before it.
+    flow: bool,
+    /// That write is done.
+    flow_written: bool,
+    /// The button was pressed: carry on by itself as soon as the drive is there.
+    go: bool,
+    got_rx: Option<Receiver<Got>>,
+    /// Bytes fetched, of how many.
+    getting: Option<(u64, u64)>,
+    /// The error on screen is a download that failed.
+    fetch_failed: bool,
+    /// CG100+ went on in this run: what the Done screen says.
+    plus_done: Option<String>,
     self_up: SelfUp,
     self_up_rx: Option<Receiver<update::Msg>>,
     ticks: u32,
     icon: Arc<Image>,
     demo: bool,
+    font: SharedString,
+    pics: look::Pics,
+    /// Since when, and from where, the job on screen runs: for the time left.
+    /// The bar being timed: which job, since when, from where, and where it was last.
+    pace: Option<((u8, bool), std::time::Instant, f32, f32)>,
+    /// Seconds the whole bar should take, before this calculator's own speed says more.
+    guess: Option<f32>,
+    /// The page was opened from More: Back goes there.
+    from_more: bool,
+    /// How high the list of files is on screen.
+    list_h: f32,
+    /// An error's "More" is open.
+    more: bool,
+    /// The Discord was asked for on this screen: its address is shown. True: and copied.
+    asked: Option<bool>,
     /// May this app write to a calculator in OS Update mode? On a Mac that takes root, checked at start.
     allowed: bool,
     /// The Mac's password prompt is open (or the app is reopening after it): its result comes here.
@@ -207,20 +271,22 @@ struct Installer {
     /// What has been typed on the Confirm step.
     typed: String,
     focus: FocusHandle,
-    font: SharedString,
 }
 
 impl Installer {
     fn new(cx: &mut Context<Self>) -> Self {
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_millis(250)).await;
-                if this.update(cx, |s, cx| s.tick(cx)).is_err() {
-                    break;
+        // (the demo's next states come with the clock already running)
+        if DEMO_AT.load(Ordering::Relaxed) == 0 {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(250)).await;
+                    if this.update(cx, |s, cx| s.tick(cx)).is_err() {
+                        break;
+                    }
                 }
-            }
-        })
-        .detach();
+            })
+            .detach();
+        }
         let (file_tx, file_rx) = channel();
         let mut me = Installer {
             step: Step::Connect,
@@ -246,7 +312,7 @@ impl Installer {
             cut_off: false,
             fail: None,
             drive: None,
-            apps: apps::default_picks(true),
+            apps: apps::no_picks(),
             apps_only: false,
             look: None,
             look_rx: None,
@@ -255,35 +321,55 @@ impl Installer {
             copy_rx: None,
             copying: false,
             my_files: vec![],
-            files_view: false,
+            find: Find::default(),
+            find_keys: cx.focus_handle(),
             files_msg: None,
             file_tx,
             file_rx,
+            mine_mode: false,
             files_copied: 0,
+            fetch_rx: None,
+            fetched: vec![],
+            fetch_folder: None,
             eject_only: false,
-            up_mode: false,
-            up_rx: None,
-            up_phase: Phase::Asking,
-            up_t: None,
-            up_cable_off: None,
-            up_by_cable: false,
-            up_same: false,
+            list: cgplus::best(cgplus::built_in(), cgplus::kept(&cgplus::cache_dir())),
+            net: Net::Asking,
+            list_rx: None,
+            ticks_on: None,
+            tell: false,
+            flow: false,
+            flow_written: false,
+            go: false,
+            got_rx: None,
+            getting: None,
+            fetch_failed: false,
+            plus_done: None,
             self_up: SelfUp::Idle,
             self_up_rx: None,
             ticks: 0,
             icon: Arc::new(Image::from_bytes(ImageFormat::Png, ICON.to_vec())),
             demo: false,
+            font: pick_font(cx),
+            pics: Default::default(),
+            pace: None,
+            guess: None,
+            from_more: false,
+            list_h: 200.,
+            more: false,
+            asked: None,
             allowed: device::can_write(),
             admin_rx: None,
             admin_msg: None,
             typed: String::new(),
             focus: cx.focus_handle(),
-            font: pick_font(cx),
         };
         log::line(&format!("permission to write in OS Update mode: {}", if me.allowed { "yes" } else { "no" }));
         if let Ok(d) = std::env::var("CU_DEMO") {
+            let all: Vec<&str> = d.split(',').collect();
+            let d = all[DEMO_AT.load(Ordering::Relaxed) % all.len()];
+            log::line(&format!("demo: {d}"));
             me.allowed |= !d.starts_with("noadmin");
-            me.demo(&d);
+            me.demo(d);
         } else {
             if let Ok(from) = std::env::var("CU_UPDATED_FROM") {
                 log::line(&format!("update: this is {} (updated from {from})", update::VERSION));
@@ -292,35 +378,25 @@ impl Installer {
             let (tx, rx) = channel();
             update::start_check(tx);
             me.self_up_rx = Some(rx);
+            me.list_rx = Some(cgplus::start_check());
         }
         me
     }
 
-    /// CU_DEMO=<state>: shows a state without a calculator, for screenshots.
+    /// CU_DEMO=<state>: shows a state without a calculator, for screenshots. <state>,<state>,...: the key n shows the next one.
     fn demo(&mut self, d: &str) {
         self.demo = true;
+        self.net = Net::Fresh;
+        self.list = plus::demo_list();
         let ev = |s: &mut Self| {
             s.on_flash(Msg::Ev(Event::Version("02.00.0212".into())));
             s.on_flash(Msg::Ev(Event::Model("876".into())));
             s.on_flash(Msg::Ev(Event::Image(Kit::M876.image().into())));
         };
         match d {
-            "found" | "noadmin-found" => self.usb = Usb::Update,
             "noadmin" => self.usb = Usb::None,
-            "restoring" => {
-                self.action = Action::Restore;
-                self.step = Step::Flash;
-                self.flashing = true;
-                self.on_flash(Msg::Ev(Event::Version("02.20.0202".into())));
-                self.on_flash(Msg::Ev(Event::Model("876".into())));
-                self.on_flash(Msg::Ev(Event::Image(Kit::M876.stock_image().unwrap().into())));
-                self.on_flash(Msg::Ev(Event::WriteStarted));
-                self.on_flash(Msg::Ev(Event::Progress(2100, 2880)));
-            }
-            "restored" => {
-                self.action = Action::Restore;
-                self.on_flash(Msg::Done(Action::Restore, Kit::M876));
-            }
+            "noadmin-found" => self.usb = Usb::Update,
+            "noadmin-restore" => (self.usb, self.step) = (Usb::Update, Step::Restore),
             "recover-confirm" | "recover-typed" => {
                 self.usb = Usb::Update;
                 self.action = Action::Recover875;
@@ -355,7 +431,20 @@ impl Installer {
                 self.action = Action::Recover875;
                 self.on_flash(Msg::Done(Action::Recover875, Kit::M875));
             }
-            "storage" => self.usb = Usb::Storage,
+            "restoring" => {
+                self.action = Action::Restore;
+                self.step = Step::Flash;
+                self.flashing = true;
+                self.on_flash(Msg::Ev(Event::Version("02.20.0202".into())));
+                self.on_flash(Msg::Ev(Event::Model("876".into())));
+                self.on_flash(Msg::Ev(Event::Image(Kit::M876.stock_image().unwrap().into())));
+                self.on_flash(Msg::Ev(Event::WriteStarted));
+                self.on_flash(Msg::Ev(Event::Progress(2100, 2880)));
+            }
+            "restored" => {
+                self.action = Action::Restore;
+                self.on_flash(Msg::Done(Action::Restore, Kit::M876));
+            }
             "selfup-offer" | "selfup-getting" | "selfup-failed" | "selfup-updated" => {
                 let l = Latest { version: "0.5.1".into(), url: String::new(), sha256: String::new(), size: 9_300_000 };
                 self.self_up = match d {
@@ -374,9 +463,8 @@ impl Installer {
                     "addapps-nomenu" => Menu::Missing,
                     _ => Menu::Ok,
                 };
-                // CG100+ already there and current, as on a calc that had it copied before.
-                let have = vec![("CGOS.g3a", crate::payload::size("CGOS.g3a"), true)];
-                self.look = Some(Look { free: 4_312_000, menu, have, menu_is: None, total: 0, files: vec![], big: false, old_loader: false });
+                let have = vec![("Pips.g3a", crate::payload::size("Pips.g3a"), true)];
+                self.look = Some(Look { free: 4_312_000, menu, have, menu_is: None, total: 0, files: vec![], big: false, old_loader: false, fmt: Format::Folder, myfiles: vec![], plus: Default::default() });
                 if d == "addapps-full" {
                     self.apps = vec![true; APPS.len()];
                     self.look.as_mut().unwrap().free = 900_000;
@@ -394,6 +482,8 @@ impl Installer {
                 self.on_flash(Msg::Ev(Event::WriteStarted));
                 self.on_flash(Msg::Ev(Event::Progress(1065, 2880)));
             }
+            d if d.starts_with("plus-") => self.demo_plus(d),
+            d if d.starts_with("err-") => self.demo_error(&d[4..]),
             d if d.starts_with("storage-") => self.demo_storage(d),
             "cutoff" => {
                 self.step = Step::Flash;
@@ -402,7 +492,11 @@ impl Installer {
             }
             "refused" => {
                 self.step = Step::Flash;
-                self.on_flash(Msg::Failed(Why::Refused, crate::payload::pick(b"875", Some("02.10.0202"), false).unwrap_err()));
+                self.on_flash(Msg::Failed(Why::Refused, crate::payload::pick(b"875", Some("02.10.0202")).unwrap_err()));
+            }
+            "busy" => {
+                self.step = Step::Flash;
+                self.on_flash(Msg::Failed(Why::Busy, String::new()));
             }
             "oserror" => {
                 self.step = Step::Flash;
@@ -412,64 +506,217 @@ impl Installer {
                 self.step = Step::Flash;
                 self.on_flash(Msg::Failed(Why::WrongMode, String::new()));
             }
-            "apps-wait" | "apps" | "apps875" | "apps875-15" | "nospace" | "copying" => {
-                let k = if d.starts_with("apps875") { Kit::M875 } else { Kit::M876 };
-                self.storage_on = d != "apps875";
-                if let Some(i) = k.storage_image().filter(|_| d == "apps875-15") {
-                    self.on_flash(Msg::Ev(Event::Image(i.into())));
-                }
+            "apps-wait" | "apps" | "apps875" | "nospace" | "copying" => {
+                let k = if d == "apps875" { Kit::M875 } else { Kit::M876 };
                 self.on_flash(Msg::Done(Action::Jailbreak, k));
                 if d != "apps-wait" {
                     self.drive = Some(Drive { dev: "/dev/sdx1".into(), disk: "/dev/sdx".into(), size: 4_500_000 });
-                    self.look = Some(Look { free: 4_480_000, menu: Menu::Missing, have: vec![], menu_is: None, total: 0, files: vec![], big: false, old_loader: false });
-                }
-                if d == "apps875-15" {
-                    let l = self.look.as_mut().unwrap();
-                    (l.free, l.total) = (14_900_000, crate::layout::BIG_BYTES);
+                    self.look = Some(Look { free: 4_480_000, menu: Menu::Missing, have: vec![], menu_is: None, total: 0, files: vec![], big: false, old_loader: false, fmt: Format::Folder, myfiles: vec![], plus: Default::default() });
                 }
                 if d == "nospace" {
-                    self.on_copy(no_space(1_500_000, 900_000));
+                    self.on_copy(no_space(1_500_000, 900_000, false));
                 }
                 if d == "copying" {
                     self.copying = true;
                     self.progress = 0.66;
                 }
             }
-            "found-link" => self.usb = Usb::Link,
-            d if d.starts_with("update") => self.demo_update(d),
             "done" => self.step = Step::Done,
             "addapps-done" => {
                 self.apps_only = true;
                 self.step = Step::Done;
             }
-            "myfiles" | "myfiles-empty" | "myfiles-done" => {
-                self.usb = Usb::Storage;
-                self.add_apps();
-                self.drive = Some(Drive { dev: "/dev/sdx1".into(), disk: "/dev/sdx".into(), size: 15_000_000 });
-                let have = vec![("CGOS.g3a", crate::payload::size("CGOS-giac.g3a"), true)];
-                self.look = Some(Look { free: 9_870_000, menu: Menu::Ok, have, menu_is: None, total: 15_000_000, files: vec![], big: true, old_loader: false });
-                self.files_view = true;
-                if d != "myfiles-empty" {
-                    let item = |kind, title: &str, ext, len, pages, note: Option<&str>| {
-                        FileState::Ready(cudb::Item { src: Default::default(), kind, title: title.into(), ext, data: vec![0; len], pages, note: note.map(Into::into) })
-                    };
-                    for (name, state) in [
-                        ("Revision notes.txt", item(cudb::Kind::Note, "Revision notes", ".TXT", 12_400, 0, None)),
-                        ("C3 formulae.md", item(cudb::Kind::Sheet, "C3 formulae", ".MD", 3_100, 0, None)),
-                        ("Results.csv", item(cudb::Kind::Table, "Results", ".CSV", 1_800, 0, None)),
-                        ("Unit circle.png", item(cudb::Kind::Image, "Unit circle", ".CUI", 96_000, 1, Some("made 1152 x 648 (it was 4000 x 2250)"))),
-                        ("Mark scheme Nov 20.pdf", item(cudb::Kind::Pdf, "Mark scheme Nov 20", ".CUI", 1_752_027, 24, None)),
-                        ("song.mp3", FileState::Bad(format!("not a file My files takes: {}", cudb::TAKES))),
-                        ("Textbook.pdf", FileState::Reading),
-                    ] {
-                        self.my_files.push(MyFile { path: name.into(), name: name.into(), state });
-                    }
+            d if d.starts_with("addfiles-find") => self.demo_find(d),
+            d if d.starts_with("addfiles") => self.demo_addfiles(d),
+            _ => {}
+        }
+    }
+
+    /// Add files demo states: addfiles (nothing plugged in), addfiles-drive (USB Flash, empty), addfiles-list,
+    /// addfiles-old (a CG100+ from before 1.0.3), addfiles-full, addfiles-copying, addfiles-done.
+    fn demo_addfiles(&mut self, d: &str) {
+        self.enter_myfiles();
+        if d == "addfiles" {
+            return;
+        }
+        self.usb = Usb::Storage;
+        self.drive = Some(Drive { dev: "/dev/sdx1".into(), disk: "/dev/sdx".into(), size: 15_000_000 });
+        let old = d == "addfiles-old";
+        let fmt = if old { Format::Cudb } else { Format::Folder };
+        let free = if d == "addfiles-full" { 1_200_000 } else { 9_870_000 };
+        let myfiles = vec![("Circle theorems.png".to_string(), 41_877)];
+        self.look = Some(Look { free, menu: Menu::Ok, have: vec![], menu_is: None, total: 15_000_000, files: vec![], big: true, old_loader: false, fmt, myfiles, plus: Default::default() });
+        // v110files: tables back from the calculator (a stand-in folder for the screenshots)
+        if d == "addfiles-back" || d == "addfiles-done" {
+            self.fetched = vec!["TABLE.csv".into(), "FILE1.csv".into()];
+            self.fetch_folder = Some(r"C:\Users\Sam\Documents\Casio Unlocked\My files".into());
+        }
+        if d == "addfiles-drive" || d == "addfiles-back" {
+            return;
+        }
+        let item = |kind, name: &str, len, pages, note: Option<&str>| {
+            let (title, ext) = name.rsplit_once('.').unwrap();
+            let (name, ext) = if old { (String::new(), if kind == cudb::Kind::Table { ".CSV" } else if ext == "md" { ".MD" } else if ext == "txt" { ".TXT" } else { ".CUI" }) } else { (name.to_string(), "") };
+            FileState::Ready(cudb::Item { src: Default::default(), kind, title: title.into(), ext, data: vec![0; len], pages, note: note.map(Into::into), name })
+        };
+        let photo_note = if old { "made 1152 x 864 (it was 4032 x 3024)" } else { "made 576 x 432 (it was 4032 x 3024)" };
+        for (src, state) in [
+            ("Revision notes.txt", item(cudb::Kind::Note, "Revision notes.txt", 12_400, 0, None)),
+            ("C3 formulae.md", item(cudb::Kind::Sheet, "C3 formulae.md", 3_100, 0, None)),
+            ("Results 2025.csv", item(cudb::Kind::Table, "Results 2025.csv", 1_800, 0, None)),
+            ("Circle theorems.png", item(cudb::Kind::Image, "Circle theorems.png", 41_877, 1, None)),
+            ("IMG_2041.jpg", item(cudb::Kind::Image, "IMG_2041.jpg", if old { 402_118 } else { 61_204 }, 1, Some(photo_note))),
+            ("Mark scheme Nov 20.pdf", item(cudb::Kind::Pdf, "Mark scheme Nov 20.cui", 1_752_027, 24, if old { None } else { Some("made into pictures for the calculator") })),
+            ("lecture.mp4", FileState::Bad(format!("not a file My files takes: {}", if old { cudb::TAKES } else { myfiles::TAKES }))),
+            ("Textbook chapter 4.pdf", FileState::Reading),
+        ] {
+            self.my_files.push(MyFile { path: src.into(), name: src.into(), state, fmt });
+        }
+        if d == "addfiles-full" {
+            self.my_files.truncate(6);
+        } else if d != "addfiles-list" && !old {
+            self.my_files.truncate(7);
+        }
+        if d == "addfiles-copying" {
+            self.copying = true;
+            self.progress = 0.42;
+        }
+        if d == "addfiles-done" {
+            self.files_copied = 5;
+            self.step = Step::Done;
+        }
+    }
+
+    /// addfiles-find-many (20 files to copy and 31 on the calculator, nothing typed), addfiles-find (words of notes typed),
+    /// addfiles-find-none, addfiles-find-calc (no files to copy, only the calculator's).
+    fn demo_find(&mut self, d: &str) {
+        self.demo_addfiles("addfiles-drive");
+        let topics = ["Algebra", "Binomial expansion", "Calculus rules", "Circles", "Differentiation", "Exponentials", "Forces", "Functions", "Integration", "Kinematics", "Logarithms", "Moments", "Normal distribution", "Numerical methods", "Projectiles", "Proof", "Sequences", "Trigonometry", "Vectors", "Vocabulary"];
+        if d != "addfiles-find-calc" {
+            for (i, t) in topics.iter().enumerate() {
+                let (kind, name) = if i == 19 { (cudb::Kind::Table, format!("{t}.csv")) } else if i % 5 == 3 { (cudb::Kind::Pdf, format!("{t}.pdf")) } else { (cudb::Kind::Note, format!("{t}.txt")) };
+                let text = match i {
+                    2 => "The rules\nUse the chain rule for a function of a function, then multiply by the derivative of the inside.".into(),
+                    11 => "A uniform chain hangs from the end of the beam.".into(),
+                    _ => format!("{t}: what to remember.\n"),
+                };
+                let item = cudb::Item { src: Default::default(), kind, title: t.to_string(), ext: "", data: text.into_bytes(), pages: 4, note: None, name: name.clone() };
+                self.my_files.push(MyFile { path: name.clone().into(), name, state: FileState::Ready(item), fmt: Format::Folder });
+            }
+        }
+        let look = self.look.as_mut().unwrap();
+        look.myfiles = (1..=28).map(|k| (format!("Homework {k}.txt"), 900)).chain([("Chain rule.md".into(), 700), ("Unit circle.png".into(), 9000), ("Word list.csv".into(), 400)]).collect();
+        self.find.words = vec![("Homework 7.txt".into(), "Differentiate with the chain rule: questions 1 to 9.".into()), ("Word list.csv".into(), "derivative,the gradient function\nchain,links one after the other".into())];
+        self.find.typed = match d {
+            "addfiles-find-many" => "",
+            "addfiles-find-none" => "photosynthesis",
+            _ => "chain",
+        }
+        .into();
+    }
+
+    /// Every error and refusal with the longest names it can have (err-long-...: the same with a long path): for the pictures and
+    /// for the check that all of it fits (the log says how much of the words doesn't).
+    fn demo_error(&mut self, d: &str) {
+        const NAME: &str = "Further Mechanics revision notes, chapter 12 (final version 3).txt";
+        const WHY: &str = "The process cannot access the file because it is being used by another process. (os error 32)";
+        let place = r"C:\Users\Alexandra Montgomery\OneDrive - St Bartholomew's Sixth Form College\Documents\Casio Unlocked\Calculator files 2026-12-24 10-04";
+        let saved = Saved { folder: place.into(), list: vec![files::Entry { name: NAME.into(), size: 2_100_000, sha: String::new(), dir: false }] };
+        let from = saved.files();
+        let drive = || Some(Drive { dev: "/dev/sdx1".into(), disk: "/dev/sdx".into(), size: 15_000_000 });
+        let flash = |s: &mut Self, w: Why, t: &str| {
+            s.step = Step::Flash;
+            s.saved = Some(saved.clone());
+            s.on_flash(Msg::Failed(w, t.into()));
+        };
+        self.flow = true;
+        match d {
+            "cutoff" => flash(self, Why::CutOff, "77% calc stopped answering"),
+            "cutoff-more" => {
+                flash(self, Why::CutOff, "77% calc stopped answering");
+                self.more = true;
+            }
+            "cutoff-asked" => {
+                flash(self, Why::CutOff, "77% calc stopped answering");
+                self.asked = Some(false);
+            }
+            "cutoff-lit" => {
+                self.usb = Usb::Update;
+                flash(self, Why::CutOff, "77% calc stopped answering");
+            }
+            "cutoff-restore" => {
+                self.action = Action::Restore;
+                flash(self, Why::CutOff, "77% calc stopped answering");
+            }
+            "wipecut" => flash(self, Why::WipeCut, "19% calc stopped answering"),
+            "oserror" => flash(self, Why::OsError, ""),
+            "rescued" => flash(self, Why::OsError, device::RESCUED),
+            "norescue" => flash(self, Why::OsError, WHY),
+            "wrongmode" => flash(self, Why::WrongMode, ""),
+            "busy" => flash(self, Why::Busy, ""),
+            "noauth" => flash(self, Why::NoAuth, ""),
+            "before" => flash(self, Why::Before, WHY),
+            // The same after a write that was cut off.
+            "before-again" => {
+                flash(self, Why::CutOff, "77%");
+                flash(self, Why::Before, WHY);
+            }
+            "refused" => flash(self, Why::Refused, &crate::payload::pick(b"875", Some("02.10.0202")).unwrap_err()),
+            "read" | "read-mount" | "computer" => {
+                self.enter_files(false);
+                self.on_copy(save_failed(match d {
+                    "read" => files::Fail::Read(NAME.into(), WHY.into()),
+                    "read-mount" => files::Fail::Read(NOT_OPEN.into(), WHY.into()),
+                    _ => files::Fail::Computer(WHY.into()),
+                }));
+            }
+            "back-changed" | "back-full" | "back-write" | "back-mount" | "back-computer" => {
+                (self.step, self.saved) = (Step::PutBack, Some(saved.clone()));
+                self.on_copy(back_failed(
+                    match d {
+                        "back-changed" => files::Fail::Changed(NAME.into()),
+                        "back-full" => files::Fail::NoSpace { need: 14_900_000, free: 13_100_000 },
+                        "back-write" => files::Fail::Write(NAME.into(), WHY.into()),
+                        "back-mount" => files::Fail::Write(NOT_OPEN.into(), WHY.into()),
+                        _ => files::Fail::Computer(WHY.into()),
+                    },
+                    &from,
+                ));
+            }
+            "space" | "addspace" => {
+                (self.step, self.drive, self.mine_mode) = (if d == "space" { Step::Apps } else { Step::MyFiles }, drive(), d == "addspace");
+                self.on_copy(no_space(1_500_000, 900_000, self.mine_mode));
+            }
+            "copy" => {
+                self.step = Step::Plus;
+                self.on_copy(plus::copy_stopped(WHY));
+            }
+            "download" | "download-done" => {
+                (self.step, self.flow_written) = (Step::Plus, d == "download-done");
+                self.demo_no_net();
+            }
+            // Not errors of a job, but the screen says no all the same.
+            "noread" | "noread-files" | "noread-back" | "noread-plus" => {
+                (self.usb, self.flow) = (Usb::Storage, d != "noread");
+                match d {
+                    "noread" => {}
+                    "noread-files" => self.enter_files(false),
+                    "noread-back" => (self.step, self.saved) = (Step::PutBack, Some(saved.clone())),
+                    _ => (self.step, self.go) = (Step::Plus, true),
                 }
-                if d == "myfiles-done" {
-                    self.my_files.truncate(5);
-                    self.files_copied = 5;
-                    self.step = Step::Done;
+                (self.drive, self.look_err) = (drive(), Some(WHY.into()));
+            }
+            "strange" => (self.usb, self.flow) = (Usb::Other("07cf:6101".into()), false),
+            "oldmenu" | "oldmenu-games" => {
+                self.demo("addapps-old");
+                self.flow = false;
+                if d == "oldmenu" {
+                    (self.step, self.apps_only) = (Step::Connect, false);
                 }
+            }
+            "done" => {
+                self.demo_plus("plus-done");
+                self.kept = Some(place.into());
             }
             _ => {}
         }
@@ -483,6 +730,9 @@ impl Installer {
             free: total - files::need(list),
             menu: Menu::Ok,
             have: vec![],
+            fmt: Format::Folder,
+            myfiles: vec![],
+            plus: Default::default(),
             menu_is: None,
             total,
             files: list.to_vec(),
@@ -580,70 +830,12 @@ impl Installer {
         }
     }
 
-    /// Update CG100+ demo states.
-    fn demo_update(&mut self, d: &str) {
-        self.enter_update();
-        let drive = || Some(Drive { dev: "/dev/sdx1".into(), disk: "/dev/sdx".into(), size: 4_500_000 });
-        // An older CG100+ on the drive, CG100P.CFG and DOOM beside it.
-        let old = vec![("CGOS.g3a", 776_696, false), ("CGDoom.g3a", 276_376, false)];
-        match d {
-            "update" => self.usb = Usb::None,
-            "update-osmode" => self.usb = Usb::Update,
-            "update-link" => self.usb = Usb::Link,
-            "update-fallback" => {
-                self.usb = Usb::Link;
-                self.up_cable_off = Some("CG100+ didn't come back after saving".into());
-            }
-            "update-flash" | "update-full" | "update-same" | "update-copying" => {
-                self.usb = Usb::Storage;
-                self.drive = drive();
-                let have = if d == "update-same" { vec![("CGOS.g3a", payload::size("CGOS.g3a"), true)] } else { old };
-                let free = if d == "update-full" { 120_000 } else { 1_850_000 };
-                self.look = Some(Look { free, menu: Menu::Ok, have, menu_is: None, total: 0, files: vec![], big: false, old_loader: false });
-                if d == "update-copying" {
-                    self.copying = true;
-                    self.progress = 0.4;
-                }
-            }
-            "update-asking" | "update-sending" | "update-saving" => {
-                self.usb = Usb::Link;
-                self.up_rx = Some(channel().1);
-                self.up_phase = match d {
-                    "update-asking" => Phase::Asking,
-                    "update-sending" => Phase::Sending(301_000, link::packed_cgos()),
-                    _ => Phase::Saving(135),
-                };
-            }
-            "update-noanswer" | "update-timeout" | "update-notsaved" | "update-refused" => {
-                self.usb = Usb::Link;
-                self.on_up(UpMsg::Failed(match d {
-                    "update-noanswer" => UpFail::NoAnswer,
-                    "update-timeout" => UpFail::Timeout(601),
-                    "update-refused" => UpFail::Refused("error 5".into()),
-                    _ => UpFail::NotSaved("put CGOS.g3a 412672 -5".into()),
-                }));
-            }
-            "update-nospace" => {
-                self.usb = Usb::Storage;
-                self.drive = drive();
-                self.on_copy(CopyMsg::Failed("Not enough space.".into(), update_no_space(1_056_768, 120_000), false));
-            }
-            "update-done-cable" => self.on_up(UpMsg::Done(format!("put CGOS.g3a {} 0", payload::size("CGOS.g3a")))),
-            "update-done" => self.on_copy(CopyMsg::Done),
-            "update-done-same" => {
-                self.on_copy(CopyMsg::Same);
-                self.on_copy(CopyMsg::Done);
-            }
-            _ => {}
-        }
-    }
-
     fn tick(&mut self, cx: &mut Context<Self>) {
         self.ticks += 1;
         self.poll_admin(cx);
         let mut got = false;
-        while let Ok((p, r)) = self.file_rx.try_recv() {
-            if let Some(f) = self.my_files.iter_mut().find(|f| f.path == p && matches!(f.state, FileState::Reading)) {
+        while let Ok((p, fmt, r)) = self.file_rx.try_recv() {
+            if let Some(f) = self.my_files.iter_mut().find(|f| f.path == p && f.fmt == fmt && matches!(f.state, FileState::Reading)) {
                 log::line(&format!("my files: {}", match &r { Ok(i) => format!("{} of {} B", i.kind.tag(), i.data.len()), Err(e) => format!("not added: {e}") }));
                 f.state = match r {
                     Ok(i) => FileState::Ready(i),
@@ -652,13 +844,34 @@ impl Installer {
                 got = true;
             }
         }
+        // The calculator (or the apps picked) turned out to want the other form: the files are converted again.
+        let want = self.files_fmt();
+        if !self.demo && !self.copying {
+            let redo: Vec<_> = self
+                .my_files
+                .iter_mut()
+                .filter(|f| f.fmt != want)
+                .map(|f| {
+                    f.fmt = want;
+                    f.state = FileState::Reading;
+                    f.path.clone()
+                })
+                .collect();
+            if !redo.is_empty() {
+                log::line(&format!("my files: {} converted again for {want:?}", redo.len()));
+                self.convert_bg(redo, want);
+                got = true;
+            }
+        }
         if got {
             cx.notify();
         }
         if self.demo {
+            cx.notify();
             return;
         }
         self.poll_self_up(cx);
+        self.poll_plus(cx);
         // No device enumeration while the write runs.
         let usb = if self.flashing { self.usb.clone() } else { device::usb() };
         if usb != self.usb {
@@ -697,29 +910,7 @@ impl Installer {
             }
             cx.notify();
         }
-        if let Some(rx) = &self.up_rx {
-            let mut msgs = vec![];
-            let mut closed = false;
-            loop {
-                match rx.try_recv() {
-                    Ok(m) => msgs.push(m),
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        closed = true;
-                        break;
-                    }
-                }
-            }
-            let ended = msgs.iter().any(|m| matches!(m, UpMsg::Done(_) | UpMsg::Failed(_)));
-            for m in msgs {
-                self.on_up(m);
-            }
-            if closed && !ended && self.up_rx.is_some() {
-                self.on_up(UpMsg::Failed(UpFail::Helper("the cable job ended without a result".into())));
-            }
-            cx.notify(); // also keeps the saving clock moving
-        }
-        if matches!(self.step, Step::Apps | Step::Update | Step::Files | Step::PutBack) && !self.copying && self.ticks % 4 == 0 {
+        if matches!(self.step, Step::Connect | Step::Plus | Step::Apps | Step::Files | Step::PutBack | Step::MyFiles) && !self.copying && self.ticks % 4 == 0 {
             let d = storage::find();
             if d != self.drive {
                 log::line(&format!("drive: {d:?}"));
@@ -735,13 +926,73 @@ impl Installer {
                 let drive = drive.clone();
                 let (tx, rx) = channel();
                 let files = matches!(self.step, Step::Files | Step::PutBack);
-                let kit = self.kit;
+                // v200notefind: where files are added, the words in the calculator's own can be looked for
+                let (wtx, wrx) = channel();
+                self.stop_words();
+                self.find.words.clear();
+                let stop = matches!(self.step, Step::MyFiles | Step::Apps).then(|| {
+                    self.find.rx = Some(wrx);
+                    self.find.stop.clone()
+                });
+                // v110files: the tables saved on the calculator come to this computer whenever its drive is read
+                // in USB Flash (not around a flash: those steps copy every file their own way).
+                let (ftx, frx) = channel();
+                if !files {
+                    self.fetch_rx = Some(frx);
+                }
                 std::thread::spawn(move || {
-                    let r = storage::mount(&drive)
-                        .and_then(|root| if files { apps::look_files(&root) } else { Ok(apps::look_for(&root, storage::free(&root), storage::total(&root), kit)) });
+                    let root = storage::mount(&drive);
+                    let errors = root.as_ref().ok().and_then(|r| calclog::read(r));
+                    let at = root.as_ref().ok().cloned();
+                    let r = root.and_then(|root| if files { apps::look_files(&root) } else { Ok(apps::look(&root, storage::free(&root))) });
                     let _ = tx.send(r.map_err(|e| e.to_string()));
+                    if let (Some(root), false) = (&at, files) {
+                        let _ = ftx.send(fromcalc::fetch(root, &crate::files::place().join(fromcalc::DIR)));
+                    }
+                    drop(ftx);
+                    if let (Some(root), Some(stop)) = (&at, stop) {
+                        let names = crate::myfiles::read_drive(root);
+                        let _ = wtx.send(find::read_calc(root, &names, &stop));
+                    }
+                    drop(wtx);
+                    // After the window has its answer: sending can take as long as the internet does.
+                    if let (Some(root), Some(d)) = (at, errors) {
+                        calclog::deliver(&calclog::STATE, &root, d, log::send_calc);
+                    }
                 });
                 self.look_rx = Some(rx);
+            }
+        }
+        if let Some(rx) = &self.fetch_rx {
+            match rx.try_recv() {
+                Ok(f) => {
+                    log::line(&format!("from calc: {} copied ({} beside a file of that name), {} failed", f.copied.len(), f.beside.len(), f.failed.len()));
+                    for (c, e) in &f.failed {
+                        log::line(&format!("from calc: {c} not copied: {e}"));
+                    }
+                    for c in f.copied {
+                        if !self.fetched.contains(&c) {
+                            self.fetched.push(c);
+                        }
+                    }
+                    self.fetch_folder = Some(f.folder);
+                    self.fetch_rx = None;
+                    cx.notify();
+                }
+                Err(TryRecvError::Disconnected) => self.fetch_rx = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(rx) = &self.find.rx {
+            match rx.try_recv() {
+                Ok(w) => {
+                    log::line(&format!("my files: words of {} on the calculator read", w.len()));
+                    self.find.words = w;
+                    self.find.rx = None;
+                    cx.notify();
+                }
+                Err(TryRecvError::Disconnected) => self.find.rx = None,
+                Err(TryRecvError::Empty) => {}
             }
         }
         if let Some(rx) = &self.look_rx {
@@ -750,10 +1001,11 @@ impl Installer {
                     if l.total > 0 {
                         log::line(&format!("storage: {} bytes ({}), {} files in {} bytes, {} free", l.total, l.layout().tag(), l.count(), l.used(), l.free));
                     }
-                    log::line(&format!("drive read: {} free, menu {:?}, ours {:?}, have {:?}", l.free, l.menu, l.menu_is, l.have));
+                    log::line(&format!("drive read: {} free, menu {:?}, ours {:?}, have {:?}, my files {:?} ({} there)", l.free, l.menu, l.menu_is, l.have, l.fmt, l.myfiles.len()));
                     self.look = Some(l);
                     self.look_err = None;
                     self.look_rx = None;
+                    log::line(&format!("home: {:?}", self.home()));
                     cx.notify();
                 }
                 Ok(Err(e)) => {
@@ -767,6 +1019,7 @@ impl Installer {
                 Err(TryRecvError::Empty) => {}
             }
         }
+        self.carry_on(cx);
     }
 
     fn on_flash(&mut self, m: Msg) {
@@ -777,14 +1030,21 @@ impl Installer {
         }
         match m {
             Msg::Ev(Event::Version(v)) => self.version = Some(v),
-            Msg::Ev(Event::Model(m)) => self.model = Some(m),
+            Msg::Ev(Event::Model(m)) => {
+                crate::cgplus::keep_model(&crate::cgplus::cache_dir(), &m);
+                self.model = Some(m);
+            }
             Msg::Ev(Event::Image(i)) => {
-                self.kit = Some(Kit::from_image(&i));
-                self.big_image = [Kit::M876, Kit::M875, Kit::M875On220].iter().any(|k| Some(i.as_str()) == k.storage_image());
+                self.kit = Some(Kit::from_image(&i).unwrap_or(Kit::M876));
+                self.big_image = Kit::ALL.iter().any(|k| Some(i.as_str()) == k.storage_image());
             }
             Msg::Ev(Event::WipeStarted) => (self.writing, self.wiping) = (true, true),
             Msg::Ev(Event::WriteStarted) => (self.writing, self.wiping) = (true, false),
-            Msg::Ev(Event::Progress(n, t)) => self.progress = n as f32 / t as f32,
+            Msg::Ev(Event::Progress(n, t)) => {
+                self.progress = n as f32 / t as f32;
+                // 58 ms a packet: 67 writes in the install logs, Dec 2026 (the OS 3 minutes, the storage 4 and a half).
+                self.guess = Some(t as f32 * 0.058);
+            }
             Msg::Ev(_) => {}
             Msg::Done(a, k) => {
                 log::send(&format!("{} done", a.tag()), false);
@@ -803,15 +1063,16 @@ impl Installer {
                 } else if matches!(a, Action::Restore | Action::Recover875) {
                     Step::Done
                 } else {
-                    Step::Apps
+                    self.after_write()
                 };
+                self.flow_written = self.flow;
                 self.look_rx = None;
                 self.look_err = None;
                 self.look_failed = 0;
                 self.progress = 0.0;
                 self.drive = None;
                 self.look = None;
-                self.apps = apps::default_picks(true);
+                self.apps = apps::no_picks();
             }
             // Not an error: this calculator's files have to come off first.
             Msg::Failed(Why::NeedFiles, text) => {
@@ -844,14 +1105,14 @@ impl Installer {
                     // The storage is either blank or was in this layout already.
                     self.seen = Some(self.written());
                 }
-                let mut e = flash_error(why.clone(), &text, self.action, self.saved.as_ref());
+                let mut e = flash_error(why.clone(), &text, self.action, self.go_label(), self.saved.as_ref());
                 if self.rescuing && why == Why::NoAuth {
-                    e.1 = "The rescue needs administrator rights. Press Rescue and enter your password.".into();
+                    e.1 = "The rescue needs administrator rights.\n>Press Rescue and enter your password.".into();
                 }
                 if !matches!(why, Why::CutOff | Why::WipeCut | Why::OsError) {
-                    e.1 += still(before);
+                    e.1 = format!("{}{}", still(before), e.1);
                 }
-                log::line(&format!("shown: {} {}", e.0, e.1));
+                log::line(&format!("shown: {} {}", e.0, plain(&e.1)));
                 log::send(&format!("{} failed: {text}", self.action.tag()), false);
                 self.error = Some(e);
             }
@@ -861,6 +1122,7 @@ impl Installer {
     fn on_copy(&mut self, m: CopyMsg) {
         match m {
             CopyMsg::Progress(n, t) => self.progress = n as f32 / t as f32,
+            CopyMsg::Took(s) => self.guess = Some(s),
             CopyMsg::Saved(s) => {
                 log::line(&format!("files saved: {} files, {} bytes", s.count(), files::need(&s.list)));
                 self.copying = false;
@@ -878,7 +1140,7 @@ impl Installer {
                 self.kept = self.saved.take().map(|s| s.folder);
                 self.look = None;
                 self.look_rx = None;
-                self.step = Step::Apps;
+                self.step = self.after_write();
             }
             CopyMsg::FilesFailed(h, b, log) => {
                 log::line(&format!("files: {h} ({log})"));
@@ -893,20 +1155,17 @@ impl Installer {
                 log::line(&format!("my files: {n} copied"));
                 self.files_copied = n;
             }
-            CopyMsg::Same => {
-                log::line("CG100+ on the calculator is already this one");
-                self.up_same = true;
-            }
             CopyMsg::Ejecting => {
                 log::line("copied, ejecting");
                 self.progress = 1.0;
             }
             CopyMsg::Failed(h, b, eject_only) => {
-                log::line(&format!("copy failed, shown: {h} {b}"));
+                log::line(&format!("copy failed, shown: {h} {}", plain(&b)));
                 log::send(&format!("copy failed: {h}"), false);
                 self.copying = false;
                 self.copy_rx = None;
                 self.look = None; // read the drive again: the copy may have got part way
+                self.go = false;
                 self.eject_only = eject_only;
                 self.error = Some((h, b));
             }
@@ -918,6 +1177,11 @@ impl Installer {
                 if let Some(s) = self.saved.take() {
                     self.kept = Some(s.folder); // Restore's files went back
                 }
+                if self.step == Step::Plus {
+                    self.plus_done = Some(self.list.version.clone());
+                    (self.ticks_on, self.tell) = (None, false);
+                }
+                (self.go, self.look) = (false, None);
                 self.step = Step::Done;
             }
         }
@@ -942,7 +1206,8 @@ impl Installer {
         Job {
             action: self.action,
             // The tick only counts for Jailbreak, not for the other buttons pressed while it's on.
-            storage: self.storage_on && self.action == Action::Jailbreak && !self.apps_only && !self.up_mode,
+            storage: self.storage_on && self.action == Action::Jailbreak && !self.apps_only,
+            plus: self.flow && self.action == Action::Jailbreak,
             known: Known { seen: self.seen, saved: self.saved.is_some() },
         }
     }
@@ -965,23 +1230,164 @@ impl Installer {
     /// Jailbreak and Restore go straight to the write. The calculator itself says (in the same session, before
     /// anything is written) whether its storage layout changes; if it does, the files come off first.
     fn begin(&mut self, action: Action, e: &ClickEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.allowed {
-            return;
-        }
         self.apps_only = false;
-        self.up_mode = false;
+        self.mine_mode = false;
+        self.flow = false;
+        self.plus_done = None;
         self.action = action;
         self.start_flash(e, w, cx);
     }
 
-    /// Is the first screen asking for permission? Add apps and Update CG100+ don't need it.
+    /// Will everything on the drive fit in the storage this write makes? (bytes used, bytes it holds)
+    fn fits(&self, l: &Look) -> Result<(), (u64, u64)> {
+        // Room for the add-in menu and its .bak, which the next step writes.
+        const SPARE: u64 = 64 << 10;
+        let holds = self.want().bytes() - SPARE;
+        if l.used() <= holds { Ok(()) } else { Err((l.used(), holds)) }
+    }
+
+    fn start_save(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.save_files(cx);
+    }
+
+    fn save_files(&mut self, cx: &mut Context<Self>) {
+        let (Some(drive), Some(l)) = (self.drive.clone(), &self.look) else { return };
+        let layout = l.layout();
+        if layout == self.want() {
+            // Same layout: the write leaves the files alone.
+            log::line("storage is already in this layout: the files stay");
+            self.seen = Some(layout);
+            self.step = Step::Ready;
+            cx.notify();
+            return;
+        }
+        if self.fits(l).is_err() {
+            return;
+        }
+        log::line(&format!("pressed Save files: {} files, storage {}", l.count(), layout.tag()));
+        self.seen = Some(layout);
+        let (tx, rx) = channel();
+        std::thread::spawn(move || save_job(drive, tx));
+        self.copy_rx = Some(rx);
+        self.copying = true;
+        self.error = None;
+        self.progress = 0.0;
+        cx.notify();
+    }
+
+    fn start_back(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.put_back(cx);
+    }
+
+    fn put_back(&mut self, cx: &mut Context<Self>) {
+        let (Some(drive), Some(saved)) = (self.drive.clone(), self.saved.clone()) else { return };
+        log::line(&format!("pressed Put files back: {} files", saved.count()));
+        // Restore ends here; a jailbreak goes on to the menu and apps on the same drive.
+        let eject = matches!(self.action, Action::Restore | Action::Recover875);
+        let (tx, rx) = channel();
+        std::thread::spawn(move || back_job(drive, saved, eject, tx));
+        self.copy_rx = Some(rx);
+        self.copying = true;
+        self.error = None;
+        self.progress = 0.0;
+        cx.notify();
+    }
+
+    /// The OS ERROR rescue: frees the calculator's USB so the next write can get in.
+    fn start_rescue(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.allowed {
+            return;
+        }
+        log::line("pressed Rescue");
+        self.step = Step::Flash;
+        self.error = None;
+        self.fail = None;
+        self.cut_off = false;
+        self.rescuing = true;
+        self.writing = false;
+        self.wiping = false;
+        self.progress = 0.0;
+        self.flashing = true;
+        self.flash_rx = Some(device::start_rescue());
+        cx.notify();
+    }
+
+    fn set_storage(&mut self, big: bool, cx: &mut Context<Self>) {
+        self.storage_on = big;
+        log::line(&format!("legacy storage (4.7 MB) ticked: {}", !self.storage_on));
+        cx.notify();
+    }
+
+    fn start_jailbreak(&mut self, e: &ClickEvent, w: &mut Window, cx: &mut Context<Self>) {
+        self.begin(Action::Jailbreak, e, w, cx);
+    }
+
+    fn start_restore(&mut self, e: &ClickEvent, w: &mut Window, cx: &mut Context<Self>) {
+        self.begin(Action::Restore, e, w, cx);
+    }
+
+    /// Runs `self.action`. Also the retry after an error, which repeats the same action.
+    fn start_flash(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.write_os(cx);
+    }
+
+    fn write_os(&mut self, cx: &mut Context<Self>) {
+        // The buttons ask for permission first, so this isn't reached without it.
+        if !self.allowed {
+            log::line("no permission to write in OS Update mode: nothing started");
+            return;
+        }
+        self.step = Step::Flash;
+        self.error = None;
+        self.fail = None;
+        self.cut_off = false;
+        self.version = None;
+        self.model = None;
+        self.kit = None;
+        self.writing = false;
+        self.wiping = false;
+        self.progress = 0.0;
+        self.flashing = true;
+        self.rescuing = false;
+        self.big_image = false;
+        let job = self.job();
+        log::line(&format!("pressed {} ({})", self.go_label(), job.arg()));
+        self.flash_rx = Some(device::start_flash(job));
+        cx.notify();
+    }
+
+    /// This page leads to an OS write (or a rescue), and macOS won't let the app send one yet: its button asks for that first.
+    /// Up front, because the app reopens then and forgets what it was doing.
     fn asks_admin(&self) -> bool {
-        !self.allowed && self.step == Step::Connect && matches!(self.usb, Usb::None | Usb::Update)
+        !self.allowed
+            && self.error.is_none()
+            && match self.step {
+                Step::Connect => matches!(self.home(), cgplus::Home::First | cgplus::Home::OsMode | cgplus::Home::NeedsOs(_)),
+                Step::Restore | Step::Storage | Step::Rescue | Step::Confirm => true,
+                _ => false,
+            }
+    }
+
+    fn admin_acts(&self, cx: &mut Context<Self>) -> Acts {
+        let b = button("admin", "Get permission");
+        Acts::main(if self.admin_rx.is_some() || self.self_updating() { dim(b) } else { b.on_click(cx.listener(Self::start_admin)) })
+    }
+
+    /// Under the words of a page whose button is Get permission.
+    fn admin_note(&self) -> Option<gpui::Div> {
+        self.asks_admin().then(|| {
+            small(match (&self.admin_msg, self.admin_rx.is_some()) {
+                (_, true) => "Type your Mac password in the macOS window. This app then reopens by itself.".to_string(),
+                (Some(m), _) => format!("The app didn't get permission: {m}. Press Get permission to try again."),
+                _ => "macOS needs your password before this app can write to the calculator. The app then reopens by itself. Nothing is written until you press the next button.".to_string(),
+            })
+            .text_color(white())
+        })
     }
 
     /// Reopens this app as root, through the Mac's own password prompt. This window closes once the new one runs.
     fn start_admin(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.idle() || self.admin_rx.is_some() || self.self_updating() || self.demo {
+        if self.flashing || self.copying || self.admin_rx.is_some() || self.self_updating() || self.demo {
             return;
         }
         log::line("pressed Get permission");
@@ -1011,211 +1417,19 @@ impl Installer {
         cx.notify();
     }
 
-    /// Will everything on the drive fit in the storage this write makes? (bytes used, bytes it holds)
-    fn fits(&self, l: &Look) -> Result<(), (u64, u64)> {
-        // Room for the add-in menu and its .bak, which the next step writes.
-        const SPARE: u64 = 64 << 10;
-        let holds = self.want().bytes() - SPARE;
-        if l.used() <= holds { Ok(()) } else { Err((l.used(), holds)) }
-    }
-
-    fn start_save(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let (Some(drive), Some(l)) = (self.drive.clone(), &self.look) else { return };
-        let layout = l.layout();
-        if layout == self.want() {
-            // Same layout: the write leaves the files alone.
-            log::line("storage is already in this layout: the files stay");
-            self.seen = Some(layout);
-            self.step = Step::Ready;
-            cx.notify();
-            return;
-        }
-        if self.fits(l).is_err() {
-            return;
-        }
-        log::line(&format!("pressed Save files: {} files, storage {}", l.count(), layout.tag()));
-        self.seen = Some(layout);
-        let (tx, rx) = channel();
-        std::thread::spawn(move || save_job(drive, tx));
-        self.copy_rx = Some(rx);
-        self.copying = true;
-        self.error = None;
-        self.progress = 0.0;
-        cx.notify();
-    }
-
-    fn start_back(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let (Some(drive), Some(saved)) = (self.drive.clone(), self.saved.clone()) else { return };
-        log::line(&format!("pressed Put files back: {} files", saved.count()));
-        // Restore ends here; a jailbreak goes on to the menu and apps on the same drive.
-        let eject = matches!(self.action, Action::Restore | Action::Recover875);
-        let (tx, rx) = channel();
-        std::thread::spawn(move || back_job(drive, saved, eject, tx));
-        self.copy_rx = Some(rx);
-        self.copying = true;
-        self.error = None;
-        self.progress = 0.0;
-        cx.notify();
-    }
-
-    /// The OS ERROR rescue: frees the calculator's USB so the next write can get in.
-    fn start_rescue(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        log::line("pressed Rescue");
-        self.error = None;
-        self.fail = None;
-        self.cut_off = false;
-        self.rescuing = true;
-        self.writing = false;
-        self.wiping = false;
-        self.progress = 0.0;
-        self.flashing = true;
-        self.flash_rx = Some(device::start_rescue());
-        cx.notify();
-    }
-
-    fn toggle_storage(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.storage_on = !self.storage_on;
-        log::line(&format!("legacy storage (4.7 MB) ticked: {}", !self.storage_on));
-        cx.notify();
-    }
-
-    fn on_up(&mut self, m: UpMsg) {
-        match &m {
-            // One line per 10% of the upload, one per half minute of waiting.
-            UpMsg::Ev(UpEv::Sent(n, t)) if n * 10 / t == (n.saturating_sub(1024)) * 10 / t && n < t => {}
-            UpMsg::Ev(UpEv::Waiting(s)) if s % 30 != 0 => {}
-            m => log::line(&m.line()),
-        }
-        match m {
-            UpMsg::Ev(UpEv::Packed(..)) => {}
-            UpMsg::Ev(UpEv::Asked(_)) => self.up_phase = Phase::Sending(0, link::packed_cgos()),
-            UpMsg::Ev(UpEv::Sent(n, t)) => self.up_phase = Phase::Sending(n, t),
-            UpMsg::Ev(UpEv::Saving) => {
-                self.up_phase = Phase::Saving(0);
-                self.up_t = Some(Instant::now());
-            }
-            UpMsg::Ev(UpEv::Waiting(s) | UpEv::Back(s)) => {
-                if self.up_t.is_none() {
-                    self.up_phase = Phase::Saving(s);
-                }
-            }
-            UpMsg::Done(_) => {
-                self.up_rx = None;
-                self.up_t = None;
-                self.up_by_cable = true;
-                self.up_cable_off = None;
-                self.step = Step::Done;
-            }
-            UpMsg::Failed(f) => {
-                self.up_rx = None;
-                self.up_t = None;
-                if let Some(why) = cable_off_reason(&f) {
-                    self.up_cable_off = Some(why);
-                }
-                let e = cable_error(&f);
-                log::line(&format!("shown: {} {}", e.0, e.1));
-                self.error = Some(e);
-            }
-        }
-    }
-
-    /// Update CG100+'s screen, fresh.
-    fn enter_update(&mut self) {
-        log::line(&format!("pressed Update CG100+ ({}, usb {:?})", payload::cgos_build(), self.usb));
-        self.up_mode = true;
-        self.apps_only = false;
-        self.step = Step::Update;
-        self.error = None;
-        self.eject_only = false;
-        self.drive = None;
-        self.look = None;
-        self.look_rx = None;
-        self.look_err = None;
-        self.look_failed = 0;
-        self.progress = 0.0;
-        self.up_same = false;
-        self.up_by_cable = false;
-        self.up_phase = Phase::Asking;
-    }
-
-    fn start_update_screen(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.enter_update();
-        cx.notify();
-    }
-
-    /// Why the cable can't be used right now. None: it can (if CG100+ is open).
-    fn cable_why_not(&self) -> Option<String> {
-        if !link::CABLE {
-            Some("Windows has no driver for CG100+'s cable link".into())
-        } else if let Some(r) = &self.up_cable_off {
-            Some(r.clone())
-        } else if link::packed_cgos() > link::CAP {
-            Some(format!("this CG100+ is too big for the cable link ({} packed, it takes {})", kb(link::packed_cgos() as u64), kb(link::CAP as u64)))
-        } else {
-            None
-        }
-    }
-
-    fn up_route(&self) -> Option<Route> {
-        match self.usb {
-            Usb::Storage => Some(Route::Flash),
-            Usb::Link if self.cable_why_not().is_none() => Some(Route::Cable),
-            _ => None,
-        }
-    }
-
-    fn can_update(&self) -> bool {
-        match self.up_route() {
-            Some(Route::Cable) => true,
-            Some(Route::Flash) => {
-                self.drive.is_some() && self.look.as_ref().is_some_and(|l| l.need(apps::update_list(l.big)) <= l.free)
-            }
-            None => false,
-        }
-    }
-
-    fn start_update(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let eject_only = self.eject_only;
-        match self.up_route() {
-            Some(Route::Cable) if !eject_only => {
-                log::line(&format!("pressed Update: cable, {} packed", link::packed_cgos()));
-                self.error = None;
-                self.up_phase = Phase::Asking;
-                self.up_t = None;
-                self.up_rx = Some(device::start_cable_update());
-            }
-            Some(Route::Flash) | None if eject_only || self.can_update() => {
-                let Some(drive) = self.drive.clone() else { return };
-                log::line(&format!("pressed {}: USB Flash, {drive:?}", if eject_only { "Eject" } else { "Update" }));
-                let (tx, rx) = channel();
-                std::thread::spawn(move || update_job(drive, eject_only, tx));
-                self.copy_rx = Some(rx);
-                self.copying = true;
-                self.error = None;
-                self.progress = 0.0;
-            }
-            _ => return,
-        }
-        cx.notify();
-    }
-
-    fn start_jailbreak(&mut self, e: &ClickEvent, w: &mut Window, cx: &mut Context<Self>) {
-        self.begin(Action::Jailbreak, e, w, cx);
-    }
-
-    fn start_restore(&mut self, e: &ClickEvent, w: &mut Window, cx: &mut Context<Self>) {
-        self.begin(Action::Restore, e, w, cx);
-    }
-
     /// Erase and restore, from the first screen or after a try that wrote nothing: always through the
     /// question, because another calculator may be plugged in by now.
     fn ask_recover(&mut self, _: &ClickEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.allowed || self.flashing {
+        if self.flashing {
             return;
         }
         log::line("pressed Erase and restore: asking first");
         self.apps_only = false;
-        self.up_mode = false;
+        self.mine_mode = false;
+        self.flow = false;
+        self.plus_done = None;
+        // (an error screen comes here too: only the More page may be gone back to)
+        self.from_more |= self.step == Step::More;
         self.action = Action::Recover875;
         self.typed.clear();
         self.error = None;
@@ -1251,30 +1465,11 @@ impl Installer {
         cx.notify();
     }
 
-    /// Runs `self.action`. Also the retry after an error, which repeats the same action.
-    fn start_flash(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.step = Step::Flash;
-        self.error = None;
-        self.fail = None;
-        self.cut_off = false;
-        self.version = None;
-        self.model = None;
-        self.kit = None;
-        self.writing = false;
-        self.wiping = false;
-        self.progress = 0.0;
-        self.flashing = true;
-        self.rescuing = false;
-        self.big_image = false;
-        let job = self.job();
-        log::line(&format!("pressed {} ({})", self.action.label(), job.arg()));
-        self.flash_rx = Some(device::start_flash(job));
-        cx.notify();
-    }
-
     fn add_apps(&mut self) {
-        log::line("pressed Add apps");
-        self.up_mode = false;
+        log::line("pressed Games and apps");
+        self.flow = false;
+        self.plus_done = None;
+        self.mine_mode = false;
         self.apps_only = true;
         self.action = Action::Jailbreak;
         self.step = Step::Apps;
@@ -1287,22 +1482,20 @@ impl Installer {
         self.look_err = None;
         self.look_failed = 0;
         self.progress = 0.0;
-        self.apps = apps::default_picks(true);
-        self.files_view = false;
+        self.apps = apps::no_picks();
     }
 
     /// Dropped or chosen files: each is read and converted on a worker thread, one after another. A folder
     /// adds the files in it (not its folders). Names already in the list are skipped.
     fn add_files(&mut self, paths: &[std::path::PathBuf]) {
-        if self.blocked().is_some() || self.copying || self.step != Step::Apps {
+        if self.blocked().is_some() || self.copying || self.step != Step::MyFiles {
             return;
         }
-        self.files_view = true;
         self.files_msg = None;
         let mut all = vec![];
         for p in paths {
             if p.is_dir() {
-                let mut inner: Vec<_> = std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).filter(|q| q.is_file() && cudb::kind_of(q).is_some()).collect();
+                let mut inner: Vec<_> = std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).filter(|q| q.is_file() && myfiles::kind_of(q).is_some()).collect();
                 inner.sort();
                 all.extend(inner);
             } else {
@@ -1319,22 +1512,67 @@ impl Installer {
                 break;
             }
             let name = p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
-            self.my_files.push(MyFile { path: p.clone(), name, state: FileState::Reading });
+            self.my_files.push(MyFile { path: p.clone(), name, state: FileState::Reading, fmt: self.files_fmt() });
             new.push(p);
         }
         log::line(&format!("my files: {} added", new.len()));
         if new.is_empty() {
             return;
         }
+        self.convert_bg(new, self.files_fmt());
+    }
+
+    /// Reads and converts files one after another on a worker thread, for `fmt`.
+    fn convert_bg(&self, paths: Vec<std::path::PathBuf>, fmt: Format) {
         let tx = self.file_tx.clone();
         std::thread::spawn(move || {
-            for p in new {
-                let r = cudb::convert(&p, |_, _| {});
-                if tx.send((p, r)).is_err() {
+            for p in paths {
+                let r = myfiles::convert(&p, fmt, |_, _| {});
+                if tx.send((p, fmt, r)).is_err() {
                     break;
                 }
             }
         });
+    }
+
+    /// Where the files go: the calculator's CG100+ decides (src/myfiles.rs). Before the drive is read: the folder,
+    /// as every CG100+ from 1.0.3 on reads it.
+    fn files_fmt(&self) -> Format {
+        self.look.as_ref().map_or(Format::Folder, |l| l.fmt)
+    }
+
+    /// Add files, fresh: from the first screen or a Done screen.
+    fn enter_myfiles(&mut self) {
+        log::line(&format!("pressed Add files (usb {:?})", self.usb));
+        self.mine_mode = true;
+        self.flow = false;
+        self.plus_done = None;
+        self.apps_only = false;
+        self.action = Action::Jailbreak;
+        self.step = Step::MyFiles;
+        self.kit = None;
+        self.error = None;
+        self.eject_only = false;
+        self.drive = None;
+        self.look = None;
+        self.look_rx = None;
+        self.look_err = None;
+        self.look_failed = 0;
+        self.progress = 0.0;
+        self.files_copied = 0;
+        self.files_msg = None;
+        self.my_files.clear();
+        self.find.typed.clear();
+        // Test builds: the files of this folder, as if they had been dropped (tools/find-window.py).
+        #[cfg(feature = "fake-drive")]
+        if let Some(d) = std::env::var_os("CU_FAKE_FILES") {
+            self.add_files(&[d.into()]);
+        }
+    }
+
+    fn start_myfiles(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.enter_myfiles();
+        cx.notify();
     }
 
     fn choose_files(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1358,18 +1596,155 @@ impl Installer {
         .detach();
     }
 
-    fn toggle_files_view(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.files_view = !self.files_view;
-        log::line(if self.files_view { "pressed Add files" } else { "pressed Apps" });
-        cx.notify();
-    }
-
     /// The files ready to copy (none when the apps are off here: My files lives in CG100+).
     fn files_ready(&self) -> Vec<&cudb::Item> {
         if self.blocked().is_some() {
             return vec![];
         }
-        self.my_files.iter().filter_map(|f| if let FileState::Ready(i) = &f.state { Some(i) } else { None }).collect()
+        let want = self.files_fmt();
+        self.my_files.iter().filter(|f| f.fmt == want || self.demo).filter_map(|f| if let FileState::Ready(i) = &f.state { Some(i) } else { None }).collect()
+    }
+
+    /// The calculator's My files has this file already (same name and size; Copy checks the bytes).
+    fn on_calc(&self, it: &cudb::Item) -> bool {
+        !it.name.is_empty()
+            && self.look.as_ref().is_some_and(|l| l.myfiles.iter().any(|(n, s)| n.eq_ignore_ascii_case(&it.name) && *s == it.data.len() as u64))
+    }
+
+    /// Tells the thread that reads the calculator's texts to stop; what is given back hears when it has.
+    fn stop_words(&mut self) -> Option<Receiver<Vec<(String, String)>>> {
+        self.find.stop.store(true, Ordering::Relaxed);
+        self.find.stop = Default::default();
+        self.find.rx.take()
+    }
+
+    /// The files in the calculator's My files that aren't in the list to copy as well, A to Z: (name, what it is).
+    fn calc_files(&self) -> Vec<(&str, &'static str)> {
+        let Some(l) = &self.look else { return vec![] };
+        let here: Vec<&str> = self.my_files.iter().filter_map(|f| if let FileState::Ready(i) = &f.state { Some(i) } else { None }).filter(|i| self.on_calc(i)).map(|i| i.name.as_str()).collect();
+        let mut v: Vec<_> = l
+            .myfiles
+            .iter()
+            .filter(|(n, _)| !here.iter().any(|h| h.eq_ignore_ascii_case(n)))
+            .filter_map(|(n, _)| {
+                let kind = if n.to_lowercase().ends_with(".cui") { Some("Pictures") } else { cudb::kind_of(std::path::Path::new(n)).map(|k| k.label()) };
+                kind.map(|k| (n.as_str(), k))
+            })
+            .collect();
+        v.sort_by_key(|(n, _)| n.to_lowercase());
+        v
+    }
+
+    fn files_overflow(&self) -> bool {
+        (self.my_files.len() + self.calc_files().len()) as f32 * 49. - 10. > self.list_h
+    }
+
+
+    /// The search box is there when it is of use: more files than the list shows, or something typed in it.
+    fn find_shown(&self) -> bool {
+        self.blocked().is_none() && (self.files_overflow() || !self.find.typed.is_empty())
+    }
+
+    /// Looks for the words again when they, the files or the calculator's texts have changed.
+    fn refind(&mut self) {
+        use std::fmt::Write;
+        let mut key = format!("{}\n{}\n", self.find.typed, self.find.words.len());
+        for f in &self.my_files {
+            let _ = writeln!(key, "{}{}", f.name, matches!(f.state, FileState::Ready(_)));
+        }
+        for (n, _) in self.calc_files() {
+            let _ = writeln!(key, "{n}");
+        }
+        if key == self.find.key {
+            return;
+        }
+        let q = Query::new(&self.find.typed);
+        let mine = self.my_files.iter().map(|f| match &f.state {
+            FileState::Ready(i) => {
+                let text = find::is_text(i.kind).then(|| find::text_of(&i.data));
+                q.hit(if i.name.is_empty() { &f.name } else { &i.name }, text.as_deref())
+            }
+            _ => q.hit(&f.name, None),
+        }).collect();
+        let calc = self.calc_files().iter().map(|(n, _)| {
+            q.hit(n, self.find.words.iter().find(|(w, _)| w == n).map(|(_, t)| t.as_str()))
+        }).collect();
+        (self.find.mine, self.find.calc, self.find.key) = (mine, calc, key);
+    }
+
+    fn find_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        let t = &mut self.find.typed;
+        let cmd = k.modifiers.control || k.modifiers.platform;
+        match k.key.as_str() {
+            "escape" => t.clear(),
+            "backspace" if cmd => t.clear(),
+            "backspace" => {
+                t.pop();
+            }
+            "v" if cmd => {
+                if let Some(s) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                    t.extend(s.chars().map(|c| if c.is_control() { ' ' } else { c }));
+                }
+            }
+            _ if cmd || k.modifiers.alt && k.key_char.is_none() => return,
+            _ => match &k.key_char {
+                Some(c) if !c.chars().any(char::is_control) => t.push_str(c),
+                _ => return,
+            },
+        }
+        *t = t.trim_start().chars().take(60).collect();
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn clear_find(&mut self, _: &ClickEvent, w: &mut Window, cx: &mut Context<Self>) {
+        self.find.typed.clear();
+        w.focus(&self.find_keys);
+        cx.notify();
+    }
+
+    /// The box itself: what is typed, how many files that leaves, and a cross to clear it.
+    fn find_box(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let typed = self.find.typed.clone();
+        let empty = typed.is_empty();
+        div()
+            .id("find")
+            .track_focus(&self.find_keys)
+            .on_key_down(cx.listener(Self::find_key))
+            .on_click(cx.listener(|this, _: &ClickEvent, w, _| w.focus(&this.find_keys)))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(px(36.))
+            .px(px(12.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(0x6e6e6e))
+            .focus(|s| s.border_color(white()))
+            .cursor_text()
+            .text_size(px(15.))
+            .child(
+                div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().flex().items_center()
+                    .child(div().when(empty, |d| d.text_color(rgb(GREY))).when(!empty, |d| d.child(typed)))
+                    .child(div().flex_none().w(px(1.)).h(px(15.)).mx(px(1.)).bg(white()))
+                    .when(empty, |d| d.child(div().text_color(rgb(GREY)).child("Search: a name, or words in it"))),
+            )
+            .when(!empty, |d| {
+                d.child(
+                    div().id("find-clear").flex_none().px(px(6.)).cursor_pointer().text_color(rgb(GREY)).hover(|s| s.text_color(white())).child("Clear ×").on_click(cx.listener(Self::clear_find)),
+                )
+            })
+    }
+
+    /// "3 of 20 shown, all 20 will be copied.": a search hides files, it doesn't take them out.
+    fn found_line(&self) -> String {
+        let count = |v: &[Option<Hit>]| v.iter().filter(|h| h.is_some()).count();
+        let ready = self.files_ready();
+        let copied = ready.iter().filter(|i| !self.on_calc(i)).count();
+        let full = self.look.as_ref().is_some_and(|l| l.need(&self.plan()) + self.files_need() > l.free);
+        let wait = if self.files_reading() { Wait::Reading } else if full { Wait::Full } else { Wait::No };
+        shown_line(count(&self.find.mine), self.my_files.len(), copied, count(&self.find.calc), self.find.calc.len(), wait)
     }
 
     fn files_reading(&self) -> bool {
@@ -1383,15 +1758,19 @@ impl Installer {
         if ready.is_empty() {
             return 0;
         }
-        ready.iter().map(|i| (i.data.len() as u64).div_ceil(4096) * 4096).sum::<u64>() + 2 * 4096
+        let new: Vec<_> = ready.iter().filter(|i| !self.on_calc(i)).collect();
+        if new.is_empty() {
+            return 0;
+        }
+        new.iter().map(|i| (i.data.len() as u64).div_ceil(4096) * 4096).sum::<u64>() + 2 * 4096
     }
 
     /// " 5 of your files are in CG100+: Database, then My files." after a copy that put some there.
     fn files_line(&self) -> String {
         match self.files_copied {
             0 => String::new(),
-            1 => " Your file is in CG100+: Database, then My files.".into(),
-            n => format!(" Your {n} files are in CG100+: Database, then My files."),
+            1 => " Your file is in CG100+ > Database > My files.".into(),
+            n => format!(" Your {n} files are in CG100+ > Database > My files."),
         }
     }
 
@@ -1402,23 +1781,31 @@ impl Installer {
 
     /// Why the apps can't be picked on this calc, in one line. None: they can.
     fn blocked(&self) -> Option<&'static str> {
-        // After a jailbreak the menu is copied with the apps, so an old one there doesn't matter.
-        (self.apps_only && self.look.as_ref()?.menu == Menu::Old)
-            .then_some("Apps are off: this calculator has model 875's old add-in menu, where CG100+ and DOOM crash.")
+        if self.mine_mode {
+            None
+        } else if self.apps_only {
+            (self.look.as_ref()?.menu == Menu::Old)
+                .then_some("Apps are off: this calculator has model 875's old add-in menu, where CG100+ and DOOM crash.")
+        } else {
+            None
+        }
     }
 
     /// (payload, drive name) for everything Copy will write.
     fn plan(&self) -> Vec<(&'static str, &'static str)> {
+        if self.mine_mode {
+            return vec![];
+        }
         let look = self.look.as_ref();
-        // Add apps leaves the menu alone, unless it's one of our older loaders: this build's has flash mode
-        // (the CG100+ with giac runs from flash) and starts CG100+ at power-on when that's set.
+        // Add apps leaves the menu alone, unless it's one of our older loaders. One that came with an OS that is too old
+        // stays too: the first screen writes both, and knows by the loader that it has to.
         let menu = if self.apps_only {
-            look.filter(|l| l.old_loader).map(|_| Kit::M876.menu_bin())
+            look.filter(|l| l.old_loader && self.list.old_os(l.plus.loader.as_ref()).is_none()).map(|_| Kit::M876.menu_bin())
         } else {
             self.kit.map(|k| k.menu_bin())
         };
         let picks = if self.blocked().is_some() { vec![false; APPS.len()] } else { self.apps.clone() };
-        apps::plan(menu, &picks, look.is_some_and(|l| l.big))
+        apps::plan(menu, &picks)
     }
 
     /// Copy is offered only when the drive has been read, something is picked, and it fits.
@@ -1427,6 +1814,7 @@ impl Installer {
         let files = self.files_need();
         self.drive.is_some()
             && !self.files_reading()
+            && self.fetch_rx.is_none()
             && (!plan.is_empty() || files > 0)
             && self.look.as_ref().is_some_and(|l| l.need(&plan) + files <= l.free)
     }
@@ -1441,7 +1829,15 @@ impl Installer {
         let files: Vec<cudb::Item> = if eject_only { vec![] } else { self.files_ready().into_iter().cloned().collect() };
         log::line(&format!("pressed {}: {drive:?} {plan:?}, {} of my files", if eject_only { "Eject" } else { "Copy" }, files.len()));
         let (tx, rx) = channel();
-        std::thread::spawn(move || copy_job(drive, plan, files, eject_only, tx));
+        let mine = self.mine_mode;
+        // The reading of the calculator's texts ends first: one job at a time on the drive.
+        let words = self.stop_words();
+        std::thread::spawn(move || {
+            if let Some(w) = words {
+                let _ = w.recv();
+            }
+            copy_job(drive, plan, files, eject_only, mine, tx)
+        });
         self.copy_rx = Some(rx);
         self.copying = true;
         self.error = None;
@@ -1450,10 +1846,30 @@ impl Installer {
     }
 
     fn reset(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.go_back(cx);
+    }
+
+    /// Is there a way back from here? Then Esc takes it too.
+    fn can_back(&self) -> bool {
+        self.error.is_none()
+            && !(self.flashing || self.copying || self.getting.is_some())
+            && match self.step {
+                Step::More | Step::Restore | Step::Storage | Step::Rescue | Step::Confirm | Step::MyFiles => true,
+                Step::Plus => !self.go && !self.flow_written,
+                Step::Apps => self.apps_only,
+                // Once the calculator's been cleared there's no way back, only on.
+                Step::Files | Step::Ready => !(self.broken.is_some() && self.saved.is_some()),
+                _ => false,
+            }
+    }
+
+    fn go_back(&mut self, cx: &mut Context<Self>) {
         log::line("pressed Start over / Back");
+        let more = self.from_more && self.error.is_none();
         self.error = None;
         self.cut_off = false;
         self.eject_only = false;
+        self.typed.clear();
         if self.broken.is_some() && self.saved.is_some() {
             // The files are only on this computer now: this run goes on until they're back.
             self.fail = None;
@@ -1461,22 +1877,21 @@ impl Installer {
             cx.notify();
             return;
         }
-        self.typed.clear();
+        // Nothing was written: the backup folder stays on the computer, but this run forgets it.
         if matches!(self.step, Step::Confirm | Step::Flash | Step::Files | Step::Ready) {
-            // Nothing was written: the backup folder stays on the computer, but this run forgets it.
             self.saved = None;
             self.seen = None;
             self.asked_files = false;
-            self.step = Step::Connect;
         }
         self.fail = None;
-        if self.step == Step::Flash || (self.step == Step::Apps && self.apps_only) || self.step == Step::Update {
-            self.step = Step::Connect;
-            self.apps_only = false;
-            self.up_mode = false;
+        let page = matches!(self.step, Step::Restore | Step::Storage | Step::Rescue | Step::Confirm | Step::Apps | Step::MyFiles);
+        self.to_start();
+        if more && page {
+            self.step = Step::More;
         }
         cx.notify();
     }
+
 
     fn dismiss(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
@@ -1490,10 +1905,10 @@ impl Installer {
     /// Nothing is being written: the only time the app's own update is offered or started.
     fn idle(&self) -> bool {
         self.step == Step::Connect
+            && self.getting.is_none()
             && self.error.is_none()
             && !self.flashing
             && !self.copying
-            && self.up_rx.is_none()
             && self.flash_rx.is_none()
     }
 
@@ -1566,22 +1981,14 @@ impl Installer {
         if !self.idle() {
             return None;
         }
-        let grey = |t: String| div().text_color(rgb(GREY)).child(t);
-        let link = |id: &'static str, label: &'static str, red: bool| {
-            div()
-                .id(id)
-                .cursor_pointer()
-                .text_color(if red { rgb(RED) } else { rgb(GREY) })
-                .hover(|d| d.text_color(white()))
-                .child(label)
-        };
-        let row = div().flex().gap(px(14.)).text_size(px(13.)).line_height(px(18.));
+        let grey = |t: String| div().min_w_0().text_color(rgb(look::SOFT)).child(t);
+        let row = div().flex().flex_wrap().gap_x(px(14.)).text_size(px(14.)).line_height(px(20.));
         Some(match &self.self_up {
             SelfUp::Idle => return None,
             SelfUp::Offer(l) => row
                 .child(grey(format!("Casio Unlocked {} is out (this is {}).", l.version, update::VERSION)))
-                .child(link("selfup", "Update", true).on_click(cx.listener(Self::start_self_update)))
-                .child(link("selfup-skip", "Not now", false).on_click(cx.listener(Self::skip_self_update))),
+                .child(link("selfup", "Update").on_click(cx.listener(Self::start_self_update)))
+                .child(link("selfup-skip", "Not now").on_click(cx.listener(Self::skip_self_update))),
             SelfUp::Getting(l, n, t) => {
                 let pct = if *t > 0 { n * 100 / t } else { 0 };
                 row.child(grey(format!("Getting Casio Unlocked {}: {pct}%. It reopens when it's ready.", l.version)))
@@ -1594,138 +2001,177 @@ impl Installer {
 
 /// Where the calculator's files are, for every screen that comes while they're only on this computer.
 fn files_safe(saved: Option<&Saved>) -> String {
-    saved.map_or(String::new(), |s| format!(" Your files are safe in {}.", s.folder.display()))
+    if saved.is_some() { " Your files are safe on this computer.".into() } else { String::new() }
 }
 
 /// After a failure that changed nothing itself: what an earlier one left.
 fn still(broken: Option<Why>) -> &'static str {
     match broken {
-        Some(Why::WipeCut) => " From the try before: the calculator has its old OS, and its storage is empty.",
-        Some(_) => " From the try before: the calculator still has no complete OS.",
+        Some(Why::WipeCut) => "From the try before: the calculator has its old OS, and its storage is empty.\n",
+        Some(_) => "From the try before: the calculator still has no complete OS.\n",
         None => "",
     }
 }
 
-fn flash_error(why: Why, text: &str, action: Action, saved: Option<&Saved>) -> (String, String) {
-    let go = action.label();
+/// A body without its marks (look::paragraphs), for the log.
+fn plain(body: &str) -> String {
+    body.split('\n').map(|p| p.trim_start_matches(['!', '~', '>'])).collect::<Vec<_>>().join(" ")
+}
+
+
+/// `go`: the button that starts the write again.
+fn flash_error(why: Why, text: &str, action: Action, go: &str, saved: Option<&Saved>) -> (String, String) {
     let safe = files_safe(saved);
     let at = || text.split_once("% ").unwrap_or((text.trim_end_matches('%'), ""));
     let (h, b) = match why {
         // Erase and restore has its own words: no files to keep, and OS ERROR isn't promised a way back.
         Why::OsError if action == Action::Recover875 => (
             "OS ERROR screen.".to_string(),
-            "Erase and restore only works from OS Update mode, and this calculator is on its OS ERROR screen. Nothing was written now. There's no proven way back from this screen for a model 875: ask for help before trying anything else.".to_string(),
+            "Nothing was written now. Erase and restore only works from OS Update mode, and this calculator is on its OS ERROR screen.\n>Ask on Discord before you try anything else: there's no proven way back from this screen for a model 875.".to_string(),
         ),
         Why::WipeCut if action == Action::Recover875 => {
             let (pct, why) = at();
             (
                 format!("Stopped at {pct}%, before the OS."),
-                format!("The OS on the calculator wasn't touched; its storage is partly erased. Leave the cable in and press {go} again. If the calculator has restarted, choose OS Update on it first. ({why})"),
+                format!("The OS on the calculator wasn't touched; its storage is partly erased.\n>Leave the cable in and press {go} again. If the calculator has restarted, choose OS Update on it first.\n~({why})"),
             )
         }
         Why::CutOff if action == Action::Recover875 => {
             let (pct, why) = at();
             (
-                format!("The write stopped at {pct}%."),
-                format!("The calculator has no complete OS now. Don't unplug, restart or switch it off: Casio's update program may still be running in its memory, and that's what makes another try possible. Press {go} again now. If it stops again, leave everything plugged in and ask for help. ({why})"),
+                format!("Write stopped at {pct}%."),
+                format!("The calculator has no complete OS now.\n!Don't unplug, restart or switch it off: Casio's update program may still be running in its memory, and that's what makes another try possible.\n>Press {go} again now. If it stops again, leave everything plugged in and ask on Discord.\n~({why})"),
             )
         }
         Why::Before if action == Action::Recover875 => (
             "Stopped. Nothing was written.".into(),
-            format!("If the calculator shows System ERROR, press RESTART on its back. Unplug the cable, plug it back in, choose OS Update, and press {go}. If it stops here every time, quit other CASIO programs and turn off fxASPIDriver2 in the Mac's System Settings. ({text})"),
+            format!(">Unplug the cable, plug it back in, choose OS Update, and press {go}.\nDoes the calculator show System ERROR? Press RESTART on its back first.\n~If it stops here every time, quit other CASIO programs and turn off fxASPIDriver2 in the Mac's System Settings.\n~({text})"),
         ),
         Why::WrongMode => (
             "That's not OS Update mode.".to_string(),
-            "Unplug the cable, plug it back in, and choose OS Update on the calculator.".to_string(),
+            "The calculator is plugged in, but in another mode.\n>Unplug the cable, plug it back in, and choose OS Update on the calculator.".to_string(),
         ),
         Why::Refused | Why::NeedFiles => ("Not supported.".into(), text.to_string()),
         Why::OsError if text == device::RESCUED => (
             "Rescue sent.".into(),
-            format!("The calculator's screen doesn't react now; that's right. Unplug the cable and press RESTART on the back: it shows OS ERROR again. Plug the cable in and press {go} within a minute. If it shows anything else, press RESTART while holding HOME, 4 and AC, let go after 2 seconds, then press 9 for 2 seconds and × for 2 seconds.{safe}"),
+            format!("The calculator's screen doesn't react now; that's right.{safe}\n>Unplug the cable and press RESTART on the back: it shows OS ERROR again. Plug the cable in, keep it in, and press {go} within a minute.\nIt shows something else? Press More.\n~If it shows anything else than OS ERROR, press RESTART while holding HOME, 4 and AC, let go after 2 seconds, then press 9 for 2 seconds and × for 2 seconds."),
         ),
         Why::OsError if !text.is_empty() && !text.contains("OS ERROR mode") => (
             "The rescue didn't get through.".into(),
-            format!("The calculator has no working OS, and nothing has changed on it. Unplug the cable, press RESTART on the back so it shows OS ERROR, plug the cable in and press Rescue again.{safe} ({text})"),
+            format!("The calculator has no working OS, and nothing has changed on it.{safe}\n>Unplug the cable, press RESTART on the back so it shows OS ERROR, plug the cable in and press Rescue again.\nIf it keeps failing, ask on Discord before you try anything else.\n~Rescue isn't proven on every calculator.\n~({text})"),
         ),
         Why::OsError => (
-            "OS ERROR screen.".into(),
-            format!("The calculator has no working OS, but there is a way to try. Unplug the cable, press RESTART on the back so it shows OS ERROR again, plug the cable in, and press Rescue: it clears a fault that blocks the cable on this screen. Nothing is erased.{safe}"),
+            "The calculator shows OS ERROR.".into(),
+            format!("It has no working OS.{safe}\n>Unplug the cable, plug it back in, and press Rescue.\nRescue may bring it back, but that isn't proven. It writes nothing to the calculator.\n~Rescue has worked on one model 876 with our test tool, not yet from this app, and never on a model 875."),
         ),
         Why::WipeCut => {
             let (pct, why) = at();
             (
-                format!("Stopped at {pct}%, before the OS."),
-                format!("The calculator still has the OS it had, but its storage was being blanked and is empty.{safe} Unplug the cable. If the calculator says \"one moment please\", let it finish. If it says File System ERROR, don't choose Initialize All: it may clear only part of the storage. Plug the cable back in, choose OS Update, and press {go} again, which clears all of it. ({why})"),
+                format!("Stopped at {pct}%."),
+                format!("The calculator still has its old OS, but its storage is empty.{safe}\n>Unplug the cable. If the calculator says \"one moment please\", let it finish. Plug it back in, choose OS Update, and press {go} again.\nFile System ERROR on it? Don't choose Initialize All: OS Update still works from there.\n~It stopped while the storage was being blanked, before the OS was touched.\n~({why})"),
             )
         }
         Why::CutOff => {
             let (pct, why) = at();
             (
-                format!("The write stopped at {pct}%."),
-                format!("The calculator has no complete OS now and needs a full write.{safe} Don't restart it. Plug the cable back in and press {go} again. If it does restart and shows OS ERROR, plug it in and press {go}: the app takes it from there. ({why})"),
+                format!("Write stopped at {pct}%."),
+                format!("The calculator has no complete OS now and needs a full write.{safe}\n!Don't press RESTART, and leave the batteries in.\n>Plug the cable back in, keep it in, and press {go} again.\n~While the calculator's screen still says it's updating, a new write goes straight in.\n~If it shows OS ERROR, press {go} too: the app then offers Rescue, which may work but isn't proven.\n~({why})"),
             )
         }
         Why::NoAuth => (
             "Password needed.".into(),
-            format!("Writing the OS needs administrator rights. Press {go} and enter your password."),
+            format!("Writing the OS needs administrator rights.\n>Press {go} and enter your password."),
+        ),
+        // Another copy may be in the middle of a write: never tell anyone to pull the cable here.
+        Why::Busy => (
+            "Another Casio Unlocked is busy.".into(),
+            "It's working on the calculator now. This window hasn't sent anything.\n>Keep the cable in and let it finish.".into(),
         ),
         Why::Before => (
             "Stopped. Nothing was written.".into(),
-            format!("Unplug the cable, plug it back in, choose OS Update, and press {go}.{safe} ({text})"),
+            format!("{}\n>Unplug the cable, plug it back in, choose OS Update, and press {go}.\n~({text})", safe.trim_start()),
         ),
     };
-    (h, b)
+    (h, saved.map_or(b.clone(), |s| format!("{b}\n~Your files are in {}.", s.folder.display())))
 }
+
+/// A file's name for the words on the left: the start and the end of a long one (all of it is behind More).
+fn short(name: &str) -> String {
+    let c: Vec<char> = name.chars().collect();
+    if c.len() <= 32 {
+        return name.into();
+    }
+    c[..18].iter().chain(&['\u{2026}']).chain(&c[c.len() - 12..]).collect()
+}
+
+/// A folder in the words beside its "Show the folder": its name and the folder it is in, as whole paths can be five lines.
+fn place(p: &std::path::Path) -> String {
+    let n: Vec<_> = p.iter().map(|c| c.to_string_lossy()).collect();
+    // (the demo's Windows path on Linux is one name)
+    let n: Vec<&str> = n.iter().flat_map(|c| c.split('\\')).collect();
+    n[n.len().saturating_sub(2)..].join(std::path::MAIN_SEPARATOR_STR)
+}
+
+/// In place of a file's name: the drive itself.
+const NOT_OPEN: &str = "The calculator's storage";
 
 /// Save files didn't finish. Nothing on the calculator has changed, and nothing will until it does.
 fn save_failed(f: files::Fail) -> CopyMsg {
     const SAME: &str = "Nothing was written: the calculator is as it was.";
     let (h, b, log) = match f {
+        files::Fail::Read(name, e) if name == NOT_OPEN => (
+            "The calculator's storage can't be read.",
+            format!("{SAME}\n>Unplug the cable, plug it back in, choose USB Flash and try again.\n~({e})"),
+            format!("read: {e}"),
+        ),
         files::Fail::Read(name, e) => (
             "A file on the calculator can't be read.",
-            format!("{name}: {e}. {SAME} Unplug the cable, plug it back in, choose USB Flash and try again. If it's always this file, delete it from the calculator (or copy it off by hand), then try again."),
+            format!("{SAME}\n>Unplug the cable, plug it back in, choose USB Flash and try again.\nIt was {}. Always this one? Delete it from the calculator, then try again.\n~You can copy it off by hand before you delete it.\n~{name}: {e}.", short(&name)),
             format!("read: {e}"),
         ),
         files::Fail::Computer(e) => (
             "Couldn't save the files on this computer.",
-            format!("{SAME} Check that there's free space in {}, then press OK and try again. ({e})", files::place().display()),
+            format!("{SAME}\n>Check that this computer has free space, then press OK and try again.\n~They go to a new folder in {}.\n~({e})", files::place().display()),
             format!("computer: {e}"),
         ),
-        f => ("Couldn't save the files.", format!("{SAME} ({f:?})"), "unexpected".into()),
+        f => ("Couldn't save the files.", format!("{SAME}\n~({f:?})"), "unexpected".into()),
     };
     CopyMsg::FilesFailed(h.into(), b, log)
 }
 
 /// Putting the files back didn't finish. The OS is on and works; what's missing is in `from`.
 fn back_failed(f: files::Fail, from: &std::path::Path) -> CopyMsg {
-    let by_hand = format!("Or copy everything in {} onto the calculator's drive yourself.", from.display());
+    let by_hand = format!("~You can also copy everything in {} onto the calculator's drive yourself.", from.display());
+    // (Show the folder is on this screen)
+    const COPY: &str = "The new OS is on the calculator and works.\n>Press Show the folder, and copy everything in it onto the calculator's drive yourself.";
     let (h, b, log) = match f {
         files::Fail::Changed(name) => (
             "A saved file has changed.",
-            format!("The copy of {name} on this computer isn't the one that was saved. Nothing was copied. The new OS is on the calculator and works. {by_hand}"),
+            format!("The copy of {} on this computer isn't the one that was saved, so nothing was copied. {COPY}\n~{name}\n~The folder: {}", short(&name), from.display()),
             "a saved file changed".to_string(),
         ),
         files::Fail::NoSpace { need, free } => (
             "Not enough space.",
-            format!("The files need {} and the calculator has {} free. Nothing was copied. The new OS is on the calculator and works. Delete something from its drive, then press OK and try again. {by_hand}", mb(need), mb(free)),
+            format!("The files need {} and the calculator has {} free. Nothing was copied; the new OS is on it and works.\n>Delete something from its drive, then press OK and try again.\n{by_hand}", mb(need), mb(free)),
             format!("needs {need}, {free} free"),
         ),
         files::Fail::Write(name, e) | files::Fail::Read(name, e) => (
             "Couldn't put all the files back.",
-            format!("It stopped at {name}. The new OS is on the calculator and works; your files are all still on this computer. Unplug the cable, plug it back in, choose USB Flash, press OK and then Put files back: it carries on where it stopped. {by_hand} ({e})"),
+            format!("{}. The new OS works, and your files are all still on this computer.\n>Unplug the cable, plug it back in, choose USB Flash, press OK and then Put files back: it carries on where it stopped.\n{by_hand}\n~{name}: {e}", if name == NOT_OPEN { format!("{NOT_OPEN} didn't open") } else { format!("It stopped at {}", short(&name)) }),
             format!("write: {e}"),
         ),
-        files::Fail::Computer(e) => ("Couldn't put the files back.", format!("{by_hand} ({e})"), format!("computer: {e}")),
+        files::Fail::Computer(e) => ("Couldn't put the files back.", format!("{COPY}\n~The folder: {}\n~({e})", from.display()), format!("computer: {e}")),
     };
     CopyMsg::FilesFailed(h.into(), b, log)
 }
 
 /// Save files, on its own thread: copy everything off, check it, eject.
 fn save_job(drive: Drive, tx: std::sync::mpsc::Sender<CopyMsg>) {
+    let _hold = calclog::job(&calclog::STATE);
     let root = match storage::mount(&drive) {
         Ok(r) => r,
         Err(e) => {
-            let _ = tx.send(save_failed(files::Fail::Read("The calculator's storage".into(), e.to_string())));
+            let _ = tx.send(save_failed(files::Fail::Read(NOT_OPEN.into(), e.to_string())));
             return;
         }
     };
@@ -1736,6 +2182,7 @@ fn save_job(drive: Drive, tx: std::sync::mpsc::Sender<CopyMsg>) {
     let stamp = log::stamp()[..16].replace(':', "-");
     match files::save(&root, &files::place(), &stamp, &mut progress) {
         Ok(s) => {
+            calclog::empty_if_sent(&calclog::STATE, &root);
             // Only read from, so a drive that won't eject is no reason to stop.
             if let Err(e) = storage::eject(&drive) {
                 log::line(&format!("files saved; eject: {e}"));
@@ -1750,10 +2197,11 @@ fn save_job(drive: Drive, tx: std::sync::mpsc::Sender<CopyMsg>) {
 
 /// Files back, on its own thread. Ejects only when nothing more is copied after it.
 fn back_job(drive: Drive, saved: Saved, eject: bool, tx: std::sync::mpsc::Sender<CopyMsg>) {
+    let _hold = calclog::job(&calclog::STATE);
     let root = match storage::mount(&drive) {
         Ok(r) => r,
         Err(e) => {
-            let _ = tx.send(back_failed(files::Fail::Write("the calculator's storage, which didn't open".into(), e.to_string()), &saved.files()));
+            let _ = tx.send(back_failed(files::Fail::Write(NOT_OPEN.into(), e.to_string()), &saved.files()));
             return;
         }
     };
@@ -1764,6 +2212,7 @@ fn back_job(drive: Drive, saved: Saved, eject: bool, tx: std::sync::mpsc::Sender
         let _ = tx.send(back_failed(f, &saved.files()));
         return;
     }
+    calclog::empty_if_sent(&calclog::STATE, &root); // the files put back can hold the log that was sent before
     if !eject {
         let _ = tx.send(CopyMsg::Back);
         return;
@@ -1773,124 +2222,10 @@ fn back_job(drive: Drive, saved: Saved, eject: bool, tx: std::sync::mpsc::Sender
         // The files are on and checked: pressing the button again finds them there and only ejects.
         let _ = tx.send(CopyMsg::FilesFailed(
             "Couldn't eject.".into(),
-            format!("Your files are back on the calculator. Close any window showing them, press OK, then Put files back: it only ejects now. ({e})"),
+            format!("Your files are back on the calculator.\n>Close any window showing them, press OK, then Put files back: it only ejects now. Keep the cable in until then.\n~({e})"),
             format!("eject: {e}"),
         ));
         return;
-    }
-    let _ = tx.send(CopyMsg::Done);
-}
-
-/// The cable route is dropped for the rest of the session after these, with this reason.
-fn cable_off_reason(f: &UpFail) -> Option<String> {
-    Some(match f {
-        UpFail::NoAuth => return None,
-        UpFail::NoLink => "CG100+ wasn't on the cable any more".into(),
-        UpFail::NoAnswer => "CG100+ didn't answer on the cable".into(),
-        UpFail::TooBig(n) => format!("this CG100+ is too big for the cable link ({} packed)", kb(*n as u64)),
-        UpFail::Refused(r) => format!("CG100+ refused the upload ({r})"),
-        UpFail::Broke(_) => "the cable upload stopped part way".into(),
-        UpFail::Timeout(_) => "CG100+ didn't come back after saving".into(),
-        UpFail::NotSaved(_) => "the calculator couldn't save it".into(),
-        UpFail::Helper(_) => "the cable helper didn't run".into(),
-    })
-}
-
-/// (headline, body) for a cable update that didn't finish. Every one ends on the USB Flash route.
-fn cable_error(f: &UpFail) -> (String, String) {
-    let (h, b) = match f {
-        UpFail::NoLink | UpFail::NoAnswer => ("CG100+ didn't answer.", format!("Nothing was sent. Use USB Flash instead. {TO_FLASH}")),
-        UpFail::TooBig(n) => (
-            "Too big for the cable.",
-            format!("This CG100+ packs to {} and the cable link takes {}. Nothing was sent. Use USB Flash instead. {TO_FLASH}", kb(*n as u64), kb(link::CAP as u64)),
-        ),
-        UpFail::Refused(r) => (
-            "CG100+ said no.",
-            format!("It answered \"{r}\" before anything was sent, so nothing changed. Use USB Flash instead. {TO_FLASH}"),
-        ),
-        UpFail::Broke(r) => (
-            "The cable update stopped.",
-            format!("Nothing was saved: CG100+ on the calculator is as it was. Use USB Flash instead. {TO_FLASH} ({r})"),
-        ),
-        UpFail::Timeout(s) => (
-            "CG100+ didn't come back.",
-            format!(
-                "The calculator was still saving after {} minutes. Give it a few more minutes: if CG100+ opens again by itself, the update may have worked. If it doesn't, or the screen stays frozen, press the RESTART button on the back, then unplug the cable, plug it back in, choose USB Flash, and press Update CG100+: it copies CG100+ as a file.",
-                s / 60
-            ),
-        ),
-        UpFail::NotSaved(r) => (
-            "The calculator didn't save CG100+.",
-            format!("It answered \"{r}\". CG100+ on the calculator may be missing or damaged. Copy it as a file instead: press HOME on the calculator if CG100+ is open, unplug the cable, plug it back in, choose USB Flash, and press Update CG100+."),
-        ),
-        UpFail::NoAuth => (
-            "Password needed.",
-            "The cable link needs administrator rights on Linux. Press Update and enter your password, or use USB Flash.".into(),
-        ),
-        UpFail::Helper(r) => ("Stopped. Nothing was sent.", format!("Use USB Flash instead. {TO_FLASH} ({r})")),
-    };
-    (h.to_string(), b)
-}
-
-/// Update CG100+ in USB Flash mode refused for space.
-fn update_no_space(need: u64, free: u64) -> String {
-    format!(
-        "CG100+ needs {} more and the calculator has {} free (the old CG100+ it replaces is already counted). Nothing was copied. Delete a file from the calculator's storage, then press Update.",
-        kb(need),
-        kb(free)
-    )
-}
-
-/// Update CG100+ by USB Flash: mount, copy CGOS.g3a only (space checked first), read it back from the
-/// calculator (Linux: after a remount), eject. Runs on its own thread.
-fn update_job(drive: Drive, eject_only: bool, tx: std::sync::mpsc::Sender<CopyMsg>) {
-    let fail = |h: &str, b: String, eject_only: bool| {
-        let _ = tx.send(CopyMsg::Failed(h.into(), b, eject_only));
-    };
-    if !eject_only {
-        let root = match storage::mount(&drive) {
-            Ok(r) => r,
-            Err(e) => return fail("Couldn't open the calculator's storage.", format!("Unplug it, plug it back in, choose USB Flash, and press Update. ({e})"), false),
-        };
-        let mut progress = |n, t| {
-            let _ = tx.send(CopyMsg::Progress(n, t));
-        };
-        let big = apps::giac(&root, storage::total(&root), None);
-        let list = apps::update_list(big);
-        log::line(&format!("update: {} for this drive", list[0].0));
-        match apps::update(&root, storage::free(&root), big, &mut progress) {
-            Ok(apps::Updated::Same) => {
-                let _ = tx.send(CopyMsg::Same);
-            }
-            Ok(apps::Updated::Copied) => {
-                let want = payload::get(list[0].0).unwrap_or_default();
-                let back = storage::reread(&drive).and_then(|r| Ok(std::fs::read(r.join(list[0].1))?));
-                match back {
-                    Ok(d) if d == want => log::line("CGOS.g3a read back from the calculator: same bytes"),
-                    Ok(d) => {
-                        return fail(
-                            "CG100+ didn't read back the same.",
-                            format!("The calculator holds {} bytes that differ from what was copied. Press OK, then Update to copy it again.", d.len()),
-                            false,
-                        );
-                    }
-                    Err(e) => return fail("Couldn't check the copy.", format!("Unplug the cable, plug it back in, choose USB Flash, and press Update. ({e})"), false),
-                }
-            }
-            Err(apps::Fail::NoSpace { need, free }) => return fail("Not enough space.", update_no_space(need, free), false),
-            Err(apps::Fail::Damaged(e)) => return fail("This download is damaged.", format!("Download the installer again. ({e})"), false),
-            Err(apps::Fail::Io(e)) | Err(apps::Fail::Refused(e)) => {
-                return fail(
-                    "Copy failed.",
-                    format!("CG100+ on the calculator may be incomplete. Unplug the cable, plug it back in, choose USB Flash, and press Update. ({e})"),
-                    false,
-                );
-            }
-        }
-    }
-    let _ = tx.send(CopyMsg::Ejecting);
-    if let Err(e) = storage::eject(&drive) {
-        return fail("Couldn't eject.", format!("Close any window showing the calculator's files, then press Eject. ({e})"), true);
     }
     let _ = tx.send(CopyMsg::Done);
 }
@@ -1915,27 +2250,29 @@ fn kb(n: u64) -> String {
 }
 
 /// The copy's own space check refused (the drive filled up after it was read, say).
-fn no_space(need: u64, free: u64) -> CopyMsg {
+fn no_space(need: u64, free: u64, mine: bool) -> CopyMsg {
     CopyMsg::Failed(
         "Not enough space.".into(),
         format!(
-            "This needs {} and the calculator has {} free. Nothing was copied. Press OK, then untick an app or delete files from its storage.",
+            "This needs {} and the calculator has {} free. Nothing was copied.\n>Press OK, then {} or delete files from its storage.",
             mb(need),
-            mb(free)
+            mb(free),
+            if mine { "remove a file from the list" } else { "untick an app" }
         ),
         false,
     )
 }
 
 /// Mount, check space, copy, eject, power off. Runs on its own thread.
-fn copy_job(drive: Drive, plan: Vec<(&'static str, &'static str)>, files: Vec<cudb::Item>, eject_only: bool, tx: std::sync::mpsc::Sender<CopyMsg>) {
+fn copy_job(drive: Drive, plan: Vec<(&'static str, &'static str)>, files: Vec<cudb::Item>, eject_only: bool, mine: bool, tx: std::sync::mpsc::Sender<CopyMsg>) {
+    let _hold = calclog::job(&calclog::STATE);
     let fail = |h: &str, b: String, eject_only: bool| {
         let _ = tx.send(CopyMsg::Failed(h.into(), b, eject_only));
     };
     if !eject_only {
         let root = match storage::mount(&drive) {
             Ok(r) => r,
-            Err(e) => return fail("Couldn't open the calculator's storage.", format!("Unplug it, plug it back in, choose USB Flash, and press Copy. ({e})"), false),
+            Err(e) => return fail("Couldn't open the calculator's storage.", format!("Nothing was copied.\n>Unplug it, plug it back in, choose USB Flash, and press Copy.\n~({e})"), false),
         };
         let mut progress = |n, t| {
             let _ = tx.send(CopyMsg::Progress(n, t));
@@ -1947,21 +2284,22 @@ fn copy_job(drive: Drive, plan: Vec<(&'static str, &'static str)>, files: Vec<cu
                 }
             }
             Err(apps::Fail::NoSpace { need, free }) => {
-                let _ = tx.send(no_space(need, free));
+                let _ = tx.send(no_space(need, free, mine));
                 return;
             }
-            Err(apps::Fail::Damaged(e)) => return fail("This download is damaged.", format!("Download the installer again. ({e})"), false),
-            Err(apps::Fail::Refused(e)) => return fail("Your files can't be added.", format!("{e}. Nothing was copied. Press OK, then remove them from the list."), false),
+            Err(apps::Fail::Damaged(e)) => return fail("This download is damaged.", format!("One of the files inside it isn't right.\n>Download the installer again.\n~({e})"), false),
+            Err(apps::Fail::Refused(e)) => return fail("Your files can't be added.", format!("{e}. Nothing was copied.\n>Press OK, then remove some from the list."), false),
             Err(apps::Fail::Io(e)) => {
-                return fail("Copy failed.", format!("Unplug the cable, plug it back in, choose USB Flash, and press Copy. ({e})"), false);
+                return fail("Copy failed.", format!("Some of it may be on the calculator already; the calculator still works.\n>Unplug the cable, plug it back in, choose USB Flash, and press Copy.\n~({e})"), false);
             }
         }
+        calclog::empty_if_sent(&calclog::STATE, &root);
     }
     let _ = tx.send(CopyMsg::Ejecting);
     if let Err(e) = storage::eject(&drive) {
         return fail(
             "Couldn't eject.",
-            format!("Close any window showing the calculator's files, then press Eject. ({e})"),
+            format!("Everything is copied.\n>Close any window showing the calculator's files, then press Eject. Keep the cable in until then.\n~({e})"),
             true,
         );
     }
@@ -1974,42 +2312,8 @@ fn white() -> Hsla {
     gpui::white()
 }
 
-/// The quieter of two side-by-side actions: outlined, not filled.
-fn button_outline(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .px(px(20.))
-        .py(px(8.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(rgb(RED))
-        .hover(|s| s.bg(rgb(0x2a0603)))
-        .cursor_pointer()
-        .text_color(white())
-        .text_size(px(14.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(label)
-}
 
-/// Shown before the calc is in OS Update mode: visible, so the first screen names both actions, but inert.
-fn dim(b: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
-    b.opacity(0.35).cursor_default()
-}
 
-fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .px(px(22.))
-        .py(px(9.))
-        .rounded(px(8.))
-        .bg(rgb(RED))
-        .hover(|s| s.bg(rgb(RED_HOVER)))
-        .cursor_pointer()
-        .text_color(white())
-        .text_size(px(14.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(label)
-}
 
 impl Installer {
     fn screen(&self) -> (String, String, Option<f32>) {
@@ -2018,103 +2322,55 @@ impl Installer {
         }
         let none = None;
         match self.step {
-            Step::Connect if self.asks_admin() => (
-                if self.admin_rx.is_some() { "Enter your Mac password.".into() } else { "Permission needed.".into() },
-                match &self.admin_msg {
-                    Some(m) => format!("It didn't reopen: {m}. Press Get permission to try again. Nothing was written."),
-                    None => "macOS won't let this app write to the calculator yet. Press Get permission and type your Mac password in the macOS window. The app then reopens by itself. Nothing is written until you press Jailbreak or Restore.".into(),
-                },
-                none,
-            ),
-            Step::Connect => match &self.usb {
-                Usb::None => (
-                    "Plug in the calculator.".into(),
-                    "On its screen, choose OS Update to jailbreak or restore, or USB Flash to add apps or update CG100+.".into(),
-                    none,
-                ),
-                Usb::Storage => (
-                    "USB Flash mode.".into(),
-                    "Press Add apps or Update CG100+. To jailbreak or restore, unplug the cable, plug it back in, and choose OS Update.".into(),
-                    none,
-                ),
-                Usb::Link => (
-                    "CG100+ is open.".into(),
-                    "Press Update CG100+ to update it. To jailbreak, restore or add apps, press HOME on the calculator to leave CG100+, unplug the cable, plug it back in, and choose a mode.".into(),
-                    none,
-                ),
-                Usb::Other(p) => (
-                    format!("Unknown CASIO mode (07cf:{p})."),
-                    "Unplug the cable, plug it back in, and choose OS Update.".into(),
-                    none,
-                ),
-                Usb::Update => (
-                    "Calculator found.".into(),
-                    "Jailbreak takes 3 to 8 minutes (8 when it makes the storage 15 MB), Restore about 3. Put in fresh batteries first, and keep the cable in until it's done.".into(),
-                    none,
-                ),
-            },
+            Step::Connect => self.home_words(),
+            Step::More => ("Games and more.".into(), "What else this app does with your calculator.".into(), None),
+            Step::Plus => self.plus_words(),
+            Step::Restore | Step::Storage | Step::Rescue => self.page_words(),
             Step::Confirm => (
                 "This erases the whole calculator.".into(),
-                "For a model 875 on 02.00 or 02.20 that starts but says File System ERROR. Every file on it is deleted, and Casio's own OS of the same version is written. That can't be undone.".into(),
-                none,
+                "For a model 875 on 02.00 or 02.20 that starts but says File System ERROR.\nEvery file on it is deleted, and Casio's own OS of the same version is written. That can't be undone.".into(),
+                None,
             ),
             Step::Files => self.files_screen(),
             Step::Ready => self.ready_screen(),
             Step::PutBack => self.back_screen(),
-            Step::Flash if self.rescuing => ("Sending the rescue.".into(), "Keep the cable in.".into(), Some(0.0)),
+            Step::Flash if self.rescuing => ("Sending the rescue.".into(), "This writes nothing to the calculator.".into(), Some(0.0)),
             Step::Flash => {
-                let mut who = vec![];
-                if let Some(v) = &self.version {
-                    who.push(v.clone());
+                let was = match (&self.version, &self.model) {
+                    (Some(v), Some(m)) => format!("\n~Model {m}, with {v} until now."),
+                    (Some(v), None) => format!("\n~The calculator has {v}."),
+                    _ => String::new(),
+                };
+                if !self.writing {
+                    return ("Getting ready.".into(), format!("Reading the calculator, and checking the OS that goes on it.{was}"), Some(0.0));
                 }
-                if let Some(m) = &self.model {
-                    who.push(format!("model {m}"));
-                }
-                if let Some(k) = self.kit {
-                    who.push(match self.action {
-                        Action::Jailbreak if self.big_image => format!("to {} with the add-in menu and 15 MB storage", k.os_label()),
-                        Action::Jailbreak => format!("to {} with the add-in menu", k.os_label()),
-                        Action::Restore | Action::Recover875 => format!("to Casio's stock {}", k.os_label()),
-                    });
-                }
-                let who = if who.is_empty() { "Reading the calculator.".to_string() } else { who.join(", ") + "." };
-                if self.writing {
-                    let h = match self.action {
-                        _ if self.wiping => "Clearing the storage.",
-                        Action::Jailbreak => "Jailbreaking.",
-                        Action::Restore | Action::Recover875 => "Restoring stock OS.",
-                    };
-                    let keep = match self.action {
-                        Action::Recover875 if self.wiping => "About 8 minutes in all. Don't touch the calculator, the cable or this computer until it's done.",
-                        Action::Recover875 => "This is the part that must not be cut off: don't touch the calculator, the cable or this computer.",
-                        _ => "Keep the cable in.",
-                    };
-                    (h.into(), format!("{who} {keep}"), Some(self.progress))
-                } else {
-                    ("Getting ready.".into(), format!("{who} Keep the cable in."), Some(0.0))
-                }
+                let os = self.kit.map_or("02.20", |k| k.os_label());
+                let (h, b) = match self.action {
+                    Action::Recover875 if self.wiping => ("Clearing the storage.", "It takes about 8 minutes in all.\n!Don't touch the calculator, the cable or this computer until it's done.".to_string()),
+                    Action::Recover875 => ("Restoring stock OS.", format!("Your calculator gets Casio's own OS {os} back.\n!This is the part that must not be cut off: don't touch the calculator, the cable or this computer.")),
+                    _ if self.wiping => ("Clearing the storage.", "The storage is made another size, and that empties it. The OS comes right after.".to_string()),
+                    Action::Jailbreak if self.big_image => ("Writing the OS.", format!("Your calculator gets OS {os} with the add-in menu and 15 MB of storage.")),
+                    Action::Jailbreak => ("Writing the OS.", format!("Your calculator gets OS {os} with the add-in menu.")),
+                    Action::Restore => ("Restoring stock OS.", format!("Your calculator gets Casio's own OS {os} back.")),
+                };
+                (h.into(), format!("{b}{was}"), Some(self.progress))
             }
             Step::Apps => {
                 if self.copying {
-                    return ("Copying.".into(), "Keep the cable in.".into(), Some(self.progress));
+                    return ("Copying.".into(), "The files go on the calculator, and each is checked.".into(), Some(self.progress));
                 }
                 match (&self.drive, self.apps_only) {
                     (None, false) => (
-                        "The OS is on. Now choose USB Flash.".into(),
+                        "The OS is on. Now the add-in menu.".into(),
                         format!(
-                            "SETTINGS, System, Version still reads {}: that's right, the jailbreak doesn't change it. The add-in menu (HOME, then TOOLS) only works after this step copies it. Wait until the calculator has restarted, then unplug the cable, plug it back in, and choose USB Flash.",
+                            "Wait until the calculator has restarted. Then unplug the cable, plug it back in, and press OK for USB Flash.\nThe add-in menu (HOME, then TOOLS) only works after this step copies it.\n~SETTINGS, System, Version still reads {}: that's right, this doesn't change it.",
                             self.kit.map_or("02.20", |k| k.os_label())
                         ),
                         none,
                     ),
                     (None, true) => (
-                        "Choose USB Flash.".into(),
-                        "Plug in the calculator and choose USB Flash on its screen.".into(),
-                        none,
-                    ),
-                    (Some(_), _) if self.files_view && self.blocked().is_none() => (
-                        "Add your own files.".into(),
-                        "Notes, formula sheets, tables, pictures and PDFs for CG100+'s My files. They're converted here, on this computer, and copied with the apps.".into(),
+                        "Games and apps.".into(),
+                        "Pick the ones you want. Then plug in the calculator and press OK for USB Flash.".into(),
                         none,
                     ),
                     (Some(_), false) if self.blocked().is_some() => (
@@ -2128,55 +2384,52 @@ impl Installer {
                         none,
                     ),
                     (Some(_), true) => (
-                        "Add apps.".into(),
-                        "Pick the apps to copy. Nothing else on the calculator changes.".into(),
+                        "Games and apps.".into(),
+                        "Pick the ones you want. Nothing else on the calculator changes.".into(),
                         none,
                     ),
                 }
             }
-            Step::Update => self.update_screen(),
-            Step::Done if self.up_mode && self.up_by_cable => (
-                "CG100+ updated.".into(),
-                format!("CG100+ saved the new version ({}) and started again with it. You can unplug the cable.", payload::cgos_build()),
+            Step::MyFiles => self.myfiles_screen(),
+            Step::Done if self.mine_mode => (
+                "Your files are on the calculator.".into(),
+                match self.files_copied {
+                    0 => "They were all there already, so nothing was copied.\nUnplug the cable, then open CG100+ > Database > My files.".into(),
+                    n => format!(
+                        "{} copied and checked.\nUnplug the cable. Press HOME, then TOOLS, and open CG100+: they are in Database > My files.",
+                        if n == 1 { "1 file".to_string() } else { format!("{n} files") }
+                    ),
+                },
                 none,
             ),
-            Step::Done if self.up_mode && self.up_same => (
-                "CG100+ is up to date.".into(),
-                "The calculator already had this CG100+, so nothing was copied. Unplug the cable.".into(),
-                none,
-            ),
-            Step::Done if self.up_mode => (
-                "CG100+ updated.".into(),
-                "Copied and checked. Unplug the cable. On the calculator press HOME, then TOOLS, and open CG100+.".into(),
+            Step::Done if self.plus_done.is_some() => self.plus_done_words(),
+            Step::Done if self.action == Action::Recover875 => (
+                "Casio's OS is back.".into(),
+                "The calculator checked both parts: the storage is empty and Casio's own OS is written.\nUnplug the cable. If the screen stays blank, press RESTART on the back. If it asks to initialise, choose Initialize All.\n~Add-ins won't run until you get CG100+ again.".into(),
                 none,
             ),
             Step::Done if self.action == Action::Restore => (
                 "Stock OS restored.".into(),
                 format!(
-                    "Unplug the cable. SETTINGS, System, Version should show {}. {RESTORE_NOTE}{}",
+                    "Unplug the cable. {RESTORE_NOTE}\n~SETTINGS, System, Version should show {}.{}",
                     self.kit.map_or("02.xx", |k| k.os_label()),
                     self.kept_line()
                 ),
                 none,
             ),
-            Step::Done if self.action == Action::Recover875 && !self.apps_only => (
-                "Casio's OS is back.".into(),
-                "The calculator checked both parts: the storage is empty and Casio's own OS is written. Unplug the cable. If the screen stays blank, press RESTART on the back. If it asks to initialise, choose Initialize All. Add-ins won't run until you jailbreak again.".into(),
-                none,
-            ),
             Step::Done if self.apps_only => (
                 "Done.".into(),
-                format!("Unplug the cable. On the calculator press HOME, then TOOLS, and pick an app.{}", self.files_line()),
+                format!("Unplug the cable.\nOn the calculator press HOME, then TOOLS, and pick an app.{}{MINE_LINE}", self.files_line()),
                 none,
             ),
             Step::Done => (
                 "Done.".into(),
                 format!(
-                    "Unplug the cable. On the calculator press HOME, then TOOLS, to open the add-in menu. SETTINGS, System, Version still reads {}: the jailbreak doesn't change it.{}{}{}",
-                    self.kit.map_or("02.20", |k| k.os_label()),
+                    "Unplug the cable.\nOn the calculator press HOME, then TOOLS, to open the add-in menu.{}{}{}\n~SETTINGS, System, Version still reads {}: this doesn't change it.{MINE_LINE}",
                     self.storage_line(),
                     self.files_line(),
-                    self.kept_line()
+                    self.kept_line(),
+                    self.kit.map_or("02.20", |k| k.os_label())
                 ),
                 none,
             ),
@@ -2185,8 +2438,35 @@ impl Installer {
 }
 
 /// "5 files, 2.1 MB"
+/// What keeps Copy from being pressed, as far as the searched list's line has to say it.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Wait {
+    No,
+    Reading,
+    /// More than the calculator has room for.
+    Full,
+}
+
+/// The line under a searched list. `mine` of `all` files to copy shown, `copied` of them new to the calculator; `calc` of
+/// `there` files already on it shown.
+pub(crate) fn shown_line(mine: usize, all: usize, copied: usize, calc: usize, there: usize, wait: Wait) -> String {
+    let mut s = match (all, copied) {
+        (0, _) => String::new(),
+        _ if wait == Wait::Reading => format!("{mine} of {all} shown. The files are still being read."),
+        _ if wait == Wait::Full => format!("{mine} of {all} shown. The space is counted for all of them."),
+        (_, 0) => format!("{mine} of {all} shown."),
+        _ if copied == all => format!("{mine} of {all} shown, {} will be copied.", if all == 1 { "it".into() } else { format!("all {all}") }),
+        _ => format!("{mine} of {all} shown. {copied} will be copied, shown or not."),
+    };
+    if there > 0 {
+        let more = format!("{calc} of {there} on the calculator shown.");
+        s = if s.is_empty() { more } else { format!("{s} {more}") };
+    }
+    s
+}
+
 fn count_mb(count: usize, bytes: u64) -> String {
-    format!("{count} file{}, {}", if count == 1 { "" } else { "s" }, mb(bytes))
+    format!("{count} file{}, {}", if count == 1 { "" } else { "s" }, kb(bytes))
 }
 
 /// The steps around a write that changes the storage layout.
@@ -2195,35 +2475,27 @@ impl Installer {
         if self.copying {
             return (
                 "Copying your files off.".into(),
-                "Each file is read twice to be sure it's right. Nothing on the calculator changes. Keep the cable in.".into(),
+                "Each file is read twice to be sure it's right. Nothing on the calculator changes.".into(),
                 Some(self.progress),
             );
         }
-        let size = |l: Layout| {
-            if l == Layout::Big { "15 MB" } else { "4.7 MB" }
-        };
+        let size = |l: Layout| if l == Layout::Big { "15 MB" } else { "4.7 MB" };
         let (Some(_), Some(l)) = (&self.drive, &self.look) else {
             if self.drive.is_some() {
                 let b = self.look_err.as_ref().map_or("Reading the calculator's storage.".to_string(), |e| {
-                    format!("Couldn't read the calculator's storage: {e}. Nothing was written. Unplug the cable, plug it back in, and choose USB Flash.")
+                    format!("The calculator's storage can't be read. Nothing was written.\nUnplug the cable, plug it back in, and press OK for USB Flash.\n~({e})")
                 });
-                return ("USB Flash mode.".into(), b, None);
+                return ("Reading the calculator.".into(), b, None);
             }
             let why = if self.asked_files && self.want() == Layout::Big {
-                "Jailbreak makes the calculator's storage 15 MB (it was 4.7 MB), and that clears it. Nothing has been written yet: your files are copied to this computer first, and put back after. You plug the calculator in 3 times; it takes about 15 to 20 minutes, so charge it first. To keep 4.7 MB instead, go Back and tick Legacy storage. ".to_string()
+                "\nThe new OS makes the storage 15 MB, and that clears it: your files are copied to this computer first, and put back after. Nothing has been written yet.\n!You plug the calculator in 3 times; it takes about 15 to 20 minutes, so put in fresh batteries first.".to_string()
             } else if self.asked_files {
-                format!("This write changes the calculator's storage to {}, and that clears it. Nothing has been written yet: your files are copied to this computer first, and put back after. ", size(self.want()))
+                format!("\nThis write makes the calculator's storage {}, and that clears it: your files are copied to this computer first, and put back after. Nothing has been written yet.", size(self.want()))
             } else {
-                "Your files are copied to this computer first. ".into()
-            };
-            // The calculator Erase and restore is for never gets to USB Flash.
-            let stuck = if CAN_RECOVER && self.action == Action::Restore {
-                " If a model 875 says File System ERROR and can't open USB Flash, go Back and use Erase and restore."
-            } else {
-                ""
+                "\nYour files are copied to this computer first.".into()
             };
             let how = if self.usb == Usb::None { "Plug in the calculator and" } else { "Unplug the cable, plug it back in, and" };
-            return ("First, your files.".into(), format!("{why}{how} choose USB Flash on its screen.{stuck}"), None);
+            return ("First, your files.".into(), format!("{how} press OK for USB Flash.{why}"), None);
         };
         let n = count_mb(l.count(), l.files.iter().map(|e| e.size).sum());
         if l.layout() == self.want() {
@@ -2237,25 +2509,25 @@ impl Installer {
             return (
                 "Your files won't fit.".into(),
                 format!(
-                    "They take {}, and after this write the storage holds {}. Nothing was written. Delete or move some files and plug the calculator back in{}",
+                    "They take {}, and after this write the storage holds {}. Nothing was written.\nDelete or move some files and plug the calculator back in{}",
                     mb(used),
                     mb(holds),
-                    if self.action == Action::Jailbreak && !self.storage_on { ", or go Back and untick Legacy storage to keep 15 MB." } else { "." }
+                    if self.action == Action::Jailbreak && !self.storage_on { ", or go Back, then Storage size, to keep 15 MB." } else { "." }
                 ),
                 None,
             );
         }
         let keep = if self.action == Action::Jailbreak && !self.storage_on && l.layout() == Layout::Big {
-            " To keep 15 MB, go Back and untick Legacy storage."
+            "\n~To keep 15 MB, go Back, then Storage size."
         } else {
             ""
         };
         (
             "Copy your files off.".into(),
             format!(
-                "{n}. They go to a new folder in {}. The write clears the calculator's storage and makes it {}; then they're put back.{keep}",
-                files::place().display(),
-                size(self.want())
+                "{n}. The write clears the calculator's storage and makes it {}; then they're put back.{keep}\n~They go to a new folder in {}.",
+                size(self.want()),
+                files::place().display()
             ),
             None,
         )
@@ -2264,24 +2536,29 @@ impl Installer {
     fn ready_screen(&self) -> (String, String, Option<f32>) {
         let (h, files, mins) = match &self.saved {
             Some(s) => (
-                "Files saved.",
-                format!("{} in {}. ", count_mb(s.count(), s.list.iter().map(|e| e.size).sum()), s.folder.display()),
+                "Files saved. Now the OS.",
+                format!("\n~{} in {}.", count_mb(s.count(), s.list.iter().map(|e| e.size).sum()), s.folder.display()),
                 "about 8 minutes",
             ),
+            None if self.flow => ("Now the OS.", String::new(), "3 to 8 minutes"),
             // Blanking the storage as well (it held no files to save) is the longer write.
             None if self.asked_files => ("Ready.", String::new(), "about 8 minutes"),
             None => ("Ready.", String::new(), "about 3 minutes"),
         };
         if self.usb == Usb::Update {
-            ("Ready to write.".into(), format!("{files}Press {}. It takes {mins}; keep the cable in.", self.action.label()), None)
+            (
+                "Ready to write the OS.".into(),
+                format!("Press {}. It takes {mins}.{BATTERIES}{files}", self.go_label()),
+                None,
+            )
         } else {
-            (h.into(), format!("{files}Now unplug the cable, plug it back in, and choose OS Update."), None)
+            (h.into(), format!("Unplug the cable and plug it back in. When the calculator asks, press down, then OK, for OS Update.{files}"), None)
         }
     }
 
     fn back_screen(&self) -> (String, String, Option<f32>) {
         if self.copying {
-            return ("Putting your files back.".into(), "Each file is checked after it's copied. Keep the cable in.".into(), Some(self.progress));
+            return ("Putting your files back.".into(), "Each file is checked after it's copied.".into(), Some(self.progress));
         }
         let Some(s) = &self.saved else { return ("Done.".into(), String::new(), None) };
         let n = count_mb(s.count(), s.list.iter().map(|e| e.size).sum());
@@ -2289,19 +2566,19 @@ impl Installer {
             (None, ..) => (
                 "The OS is on. Next, your files.".into(),
                 format!(
-                    "The calculator restarts and says \"one moment please\" for about 20 seconds. Wait until that's gone, then unplug the cable, plug it back in, and choose USB Flash. Your files are safe in {}.",
+                    "The calculator restarts and says \"one moment please\" for about 20 seconds. Wait until that's gone.\nThen unplug the cable, plug it back in, and press OK for USB Flash.\n~Your files are safe in {}.",
                     s.folder.display()
                 ),
                 None,
             ),
             (_, None, Some(e)) => (
-                "USB Flash mode.".into(),
-                format!("Couldn't read the calculator's storage: {e}. Unplug the cable, plug it back in, and choose USB Flash. Your files are safe in {}.", s.folder.display()),
+                "Reading the calculator.".into(),
+                format!("The calculator's storage can't be read.\nUnplug the cable, plug it back in, and press OK for USB Flash.\n~Your files are safe in {}. ({e})", place(&s.folder)),
                 None,
             ),
-            (_, None, None) => ("USB Flash mode.".into(), "Reading the calculator's storage.".into(), None),
+            (_, None, None) => ("Reading the calculator.".into(), "This takes a few seconds.".into(), None),
             (_, Some(l), _) => {
-                ("Put your files back.".into(), format!("{n}, from {}. The storage is {} now.", s.folder.display(), mb(l.total)), None)
+                ("Put your files back.".into(), format!("{n}. The storage is {} now.\n~From {}.", mb(l.total), s.folder.display()), None)
             }
         }
     }
@@ -2309,9 +2586,9 @@ impl Installer {
     /// On the Done screen: what the storage is now, when it's worth saying.
     fn storage_line(&self) -> String {
         match (self.kit, self.big_image) {
-            (Some(_), true) => " The storage is 15 MB.".into(),
+            (Some(_), true) => " The storage is 15 MB now.".into(),
             // Not on 02.20 before this write, so it got the normal jailbreak. It is on 02.20 now.
-            (Some(Kit::M876), false) if self.storage_on => " The storage stayed 4.7 MB this time: press Jailbreak once more to make it 15 MB.".into(),
+            (Some(Kit::M876), false) if self.storage_on => "\nThe storage stayed 4.7 MB this time, because the calculator wasn't on OS 02.20 yet. Now it is: Storage size on the first screen makes it 15 MB.".into(),
             _ => String::new(),
         }
     }
@@ -2319,259 +2596,64 @@ impl Installer {
     /// On the Done screen: the backup is still there.
     fn kept_line(&self) -> String {
         self.kept.as_ref().map_or(String::new(), |k| {
-            format!(" Your files are back on it. The copy in {} isn't needed any more; delete it when you like.", k.display())
+            format!("\n~Your files are back on it. The copy in {} isn't needed any more; delete it when you like.", place(k))
         })
     }
 
-    /// The tick under Jailbreak on the first screen: Legacy storage, off by default.
-    fn storage_tick(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let on = !self.storage_on;
-        div()
-            .id("storage")
-            .flex()
-            .gap(px(10.))
-            .pl(px(138.))
-            .cursor_pointer()
-            .on_click(cx.listener(Self::toggle_storage))
-            .child(
-                div()
-                    .mt(px(3.))
-                    .flex_none()
-                    .size(px(14.))
-                    .rounded(px(3.))
-                    .border_1()
-                    .border_color(if on { rgb(RED) } else { rgb(0xffffff) })
-                    .when(on, |d| d.bg(rgb(RED))),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(14.))
-                    .line_height(px(20.))
-                    .child("Legacy storage (4.7 MB)")
-                    .child(div().text_size(px(13.)).line_height(px(18.)).text_color(rgb(GREY)).child(
-                        if cfg!(feature = "storage-875") {
-                            "Keeps the storage the calculator came with. Without it, a model 876 on 02.20, or an 875 on 02.00 or 02.20, gets 15 MB. Safest for an 875: tick this. 15 MB isn't fully tested on one."
-                        } else {
-                            "Keeps the storage the calculator came with. Without it, a model 876 on 02.20 gets 15 MB."
-                        },
-                    )),
-            )
-    }
 }
 
 impl Installer {
-    /// Update CG100+'s screen: what's going on, or which route it will take and why.
-    fn update_screen(&self) -> (String, String, Option<f32>) {
-        let build = payload::cgos_build();
-        if self.up_rx.is_some() {
-            return match self.up_phase {
-                Phase::Asking => ("Updating CG100+ over the cable.".into(), "Asking CG100+ on the calculator. Keep the cable in.".into(), Some(0.0)),
-                Phase::Sending(n, t) => (
-                    "Sending CG100+.".into(),
-                    "Over the cable, to CG100+ on the calculator. Keep the cable in and don't press any keys.".into(),
-                    Some(n as f32 / t.max(1) as f32),
-                ),
-                Phase::Saving(s) => {
-                    let s = self.up_t.map_or(s, |t| t.elapsed().as_secs());
-                    (
-                        "Saving on the calculator.".into(),
-                        format!(
-                            "CG100+ is saving the new version, then it starts again by itself. This takes 1 to 6 minutes ({}:{:02} so far). Keep the cable in and don't press any keys.",
-                            s / 60,
-                            s % 60
-                        ),
-                        None,
-                    )
-                }
-            };
-        }
-        if self.copying {
-            return ("Copying CG100+.".into(), "Keep the cable in.".into(), Some(self.progress));
-        }
-        match (self.up_route(), &self.usb) {
-            (Some(Route::Cable), _) => (
-                "CG100+ is open.".into(),
-                format!("Using the cable link: CG100+ on the calculator receives the new version ({build}), saves it and starts again with it. Takes 1 to 6 minutes. Nothing else on the calculator changes."),
-                None,
-            ),
-            (Some(Route::Flash), _) => (
-                "USB Flash mode.".into(),
-                format!("Using USB Flash mode: copies CG100+ ({build}) as CGOS.g3a, reads it back to check it, then ejects. Nothing else on the calculator changes."),
-                None,
-            ),
-            (None, Usb::Link) => (
-                "CG100+ is open.".into(),
-                format!("Using USB Flash mode: {}. {TO_FLASH}", self.cable_why_not().unwrap_or_default()),
-                None,
-            ),
-            (None, Usb::Update) => (
-                "That's OS Update mode.".into(),
-                "Unplug the cable, plug it back in, and choose USB Flash.".into(),
-                None,
-            ),
-            (None, _) if link::CABLE && self.cable_why_not().is_none() => (
-                "Plug in the calculator.".into(),
-                "Open CG100+ on the calculator, then plug in the cable: it updates over the cable. Or plug it in and choose USB Flash on its screen.".into(),
-                None,
-            ),
-            (None, _) => ("Plug in the calculator.".into(), "Choose USB Flash on its screen.".into(), None),
-        }
-    }
-
-    /// Lines under the Update screen: the space check (USB Flash), why the cable isn't used, which build.
-    fn update_lines(&self) -> gpui::Div {
-        let mut lines: Vec<(String, bool)> = vec![];
-        if self.up_route() == Some(Route::Flash) {
-            if let Some(why) = self.cable_why_not().filter(|_| self.up_cable_off.is_some()) {
-                lines.push((format!("Not over the cable this time: {why}."), false));
-            }
-            lines.push(match (&self.drive, &self.look, &self.look_err) {
-                (None, _, _) => ("Looking for the calculator's storage.".into(), false),
-                (Some(_), None, Some(e)) => (format!("Couldn't read the calculator's storage: {e}"), true),
-                (Some(_), None, None) => ("Reading the calculator's storage.".into(), false),
-                (Some(_), Some(l), _) => {
-                    let need = l.need(apps::update_list(l.big));
-                    if l.installed(apps::CGOS) {
-                        ("This CG100+ is already on the calculator. Update just checks and ejects.".into(), false)
-                    } else if need <= l.free {
-                        (format!("Needs {} of the {} free on the calculator.", kb(need), kb(l.free)), false)
-                    } else {
-                        (format!("Needs {} more, and the calculator has {} free. Delete a file from its storage first.", kb(need), kb(l.free)), true)
-                    }
-                }
-            });
-        }
-        let big = self.look.as_ref().is_some_and(|l| l.big);
-        let with = if big { " with giac, for a 15 MB storage" } else { "" };
-        lines.push((format!("CG100+ in this app: {}{with}, {}.", payload::cgos_build(), kb(payload::size(apps::cgos_src(big)))), false));
-        div().flex().flex_col().gap(px(4.)).children(lines.into_iter().map(|(t, warn)| {
-            div().text_size(px(13.)).line_height(px(18.)).text_color(if warn { rgb(RED) } else { rgb(GREY) }).child(t)
-        }))
-    }
-
-    /// The Apps step's list: tick box, name, tag, one line on what it is, size; the credit under it.
-    /// Then one line on space (or why the apps are off).
-    fn picker(&self, cx: &mut Context<Self>) -> gpui::Div {
-        if self.files_view {
-            return self.files_panel(cx);
-        }
+    /// The games and apps to tick.
+    fn picker(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let blocked = self.blocked();
-        let kit = self.kit;
-        let rows = APPS.iter().enumerate().filter(move |(_, a)| kit.is_none_or(|k| k.has_app(a))).map(|(i, a)| {
+        let rows: Vec<Btn> = APPS.iter().enumerate().map(|(i, a)| {
             let on = blocked.is_none() && self.apps[i];
             let installed = self.look.as_ref().is_some_and(|l| l.installed(i));
-            let tag = if i == 0 {
-                Some(div().text_color(rgb(RED)).child("Main"))
-            } else if a.beta {
-                Some(div().text_color(rgb(GREY)).child("Beta"))
-            } else {
-                None
-            };
-            let big = self.look.as_ref().is_some_and(|l| l.big);
-            let size = if installed { "On calc".to_string() } else { kb(apps::app_bytes(i, big)) };
-            div()
-                .id(SharedString::from(a.key))
-                .flex()
-                .gap(px(10.))
+            let size = if installed { "On calculator".to_string() } else { kb(apps::app_bytes(i)) };
+            let (tick, icon) = (self.tick_box(on, false).mt(px(6.)), self.app_icon(i));
+            self.list_row(i, SharedString::from(a.key), cx)
+                .py(px(8.))
                 .when(blocked.is_none(), |d| {
-                    d.cursor_pointer().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.apps[i] = !this.apps[i];
                         cx.notify();
                     }))
                 })
-                .when(blocked.is_some(), |d| d.opacity(0.35))
-                .child(
-                    div()
-                        .mt(px(2.))
-                        .flex_none()
-                        .size(px(14.))
-                        .rounded(px(3.))
-                        .border_1()
-                        .border_color(if on { rgb(RED) } else { rgb(0xffffff) })
-                        .when(on, |d| d.bg(rgb(RED))),
-                )
+                .when(blocked.is_some(), |d| d.opacity(0.35).cursor_default())
+                .child(tick)
+                .children(icon)
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .flex()
-                        .flex_col()
                         .child(
                             div()
                                 .flex()
+                                .items_baseline()
                                 .gap(px(8.))
-                                .text_size(px(14.))
-                                .line_height(px(18.))
-                                .child(div().w(px(104.)).flex_none().font_weight(FontWeight::SEMIBOLD).child(a.label))
-                                .child(div().w(px(36.)).flex_none().text_size(px(12.)).children(tag))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .text_size(px(13.))
-                                        .child(a.desc),
-                                )
-                                .child(div().w(px(56.)).flex_none().text_right().text_size(px(13.)).text_color(rgb(GREY)).child(size)),
+                                .line_height(px(21.))
+                                .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(a.label))
+                                .when(a.beta, |d| d.child(div().text_size(px(13.)).text_color(rgb(GREY)).child("Beta")))
+                                .child(div().flex_1())
+                                .child(div().flex_none().text_size(px(13.)).text_color(rgb(GREY)).child(size)),
                         )
+                        .child(small(a.desc))
                         .child(
                             div()
                                 .flex()
-                                .gap(px(6.))
+                                .flex_wrap()
+                                .gap_x(px(6.))
                                 .text_size(px(12.))
-                                .line_height(px(15.))
+                                .line_height(px(17.))
                                 .text_color(rgb(GREY))
-                                .child(a.credit)
-                                .when(!a.page.is_empty(), |d| {
-                                    let label = if i == apps::CGOS { "Source" } else { "Original project" };
-                                    d.child(page_link(SharedString::from(format!("{}-page", a.key)), label, a.page))
-                                }),
+                                .child(div().min_w_0().child(a.credit))
+                                .when(!a.page.is_empty(), |d| d.child(page_link(SharedString::from(format!("{}-page", a.key)), "Original project", a.page))),
                         ),
                 )
-        });
-
-        let (line, warn) = self.space_line();
-        let mine = self.files_ready();
-        let mine_line = (!mine.is_empty()).then(|| {
-            format!("With {} of your own files ({}): Add files to change them.", mine.len(), mb(mine.iter().map(|i| i.data.len() as u64).sum()))
-        });
-        let nomenu = self.apps_only && self.look.as_ref().is_some_and(|l| l.menu == Menu::Missing);
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(7.))
-            .children(rows)
-            .children(mine_line.map(|t| div().pt(px(4.)).text_size(px(13.)).line_height(px(18.)).child(t)))
-            .child(
-                div()
-                    .pt(px(4.))
-                    .text_size(px(13.))
-                    .line_height(px(18.))
-                    .when(warn, |d| d.text_color(rgb(RED)))
-                    .child(line),
-            )
-            .when(nomenu, |d| {
-                d.child(div().text_size(px(13.)).text_color(rgb(RED)).child(
-                    "There's no add-in menu on this calculator. Jailbreak it first, or these apps won't open.",
-                ))
-            })
-            .child(div().text_size(px(12.)).text_color(rgb(GREY)).child("Beta: built for the CG100, not yet played on one."))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(6.))
-                    .text_size(px(12.))
-                    .line_height(px(15.))
-                    .text_color(rgb(GREY))
-                    .child("Built with gint and the fxSDK by Lephenixnoir, and giac by Bernard Parisse."),
-            )
+        }).collect();
+        self.panel_box().child(self.list("apps-list").gap(px(4.)).children(rows))
     }
+
 }
 
 impl Installer {
@@ -2581,18 +2663,23 @@ impl Installer {
         let files = self.files_need();
         match (self.blocked(), &self.look) {
             (Some(why), _) => (why.to_string(), false),
+            (None, _) if self.drive.is_none() && self.mine_mode => (String::new(), false),
             (None, _) if self.drive.is_none() => (format!("Picked: {}.", mb(plan.iter().map(|p| crate::payload::size(p.0)).sum::<u64>() + files)), false),
             (None, None) => match &self.look_err {
                 Some(e) => (format!("Couldn't read the calculator's storage: {e}"), true),
                 None => ("Reading the calculator's storage.".into(), false),
             },
+            (None, Some(l)) if self.mine_mode && files == 0 && !self.files_ready().is_empty() => (format!("Already on the calculator. {} free.", mb(l.free)), false),
+            (None, Some(l)) if self.mine_mode && files == 0 => (format!("{} free on the calculator.", mb(l.free)), false),
             (None, Some(_)) if plan.is_empty() && files == 0 => ("Nothing picked.".into(), false),
             (None, Some(l)) => {
                 let need = l.need(&plan) + files;
                 if need == 0 {
                     (format!("Already on the calculator. {} free.", mb(l.free)), false)
                 } else if need <= l.free {
-                    (format!("Needs {} of the {} free on the calculator.", mb(need), mb(l.free)), false)
+                    (format!("Needs {} of the {} free on the calculator.", kb(need), mb(l.free)), false)
+                } else if self.mine_mode {
+                    (format!("Needs {}, and the calculator has {} free. Remove a file from the list.", kb(need), mb(l.free)), true)
                 } else if files > 0 {
                     (format!("Needs {}, and the calculator has {} free. Untick an app or remove a file.", mb(need), mb(l.free)), true)
                 } else {
@@ -2602,34 +2689,59 @@ impl Installer {
         }
     }
 
-    /// The Apps step's My files panel: where to drop files, then one row per file (what it became and its
-    /// size, or why it can't go), then space.
-    fn files_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
-        if let Some(why) = self.blocked() {
-            return div().text_size(px(13.)).line_height(px(18.)).child(why);
-        }
+    /// The My files panel (Add files, and the Apps step's Add files): a big drop area with Choose files, then one
+    /// row per file (what it is on the calculator and its size, or why it can't go), then space.
+    fn files_panel(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let fmt = self.files_fmt();
+        let takes = if fmt == Format::Folder { myfiles::TAKES } else { cudb::TAKES };
+        let empty = self.my_files.is_empty() && self.calc_files().is_empty();
         let drop = div()
             .id("drop")
             .flex()
+            .flex_col()
             .items_center()
-            .justify_between()
-            .gap(px(16.))
+            .justify_center()
+            .gap(px(10.))
             .px(px(16.))
-            .py(px(12.))
-            .rounded(px(8.))
+            .map(|d| if empty { d.flex_1() } else { d.h(px(150.)).flex_none() })
+            .rounded(px(10.))
             .border_1()
-            .border_color(rgb(TRACK))
-            .drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(rgb(RED)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child("Drop files on this window"))
-                    .child(div().text_size(px(12.)).line_height(px(16.)).text_color(rgb(GREY)).child(format!("{}.", capital(cudb::TAKES)))),
-            )
-            .child(button_outline("choose", "Choose files").flex_none().on_click(cx.listener(Self::choose_files)));
-        let rows = self.my_files.iter().enumerate().map(|(i, f)| {
+            .border_dashed()
+            .border_color(rgb(0x7a7a7a))
+            .drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(rgb(RED)).bg(rgb(0x1a0402)))
+            .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child("Drop files here"))
+            .child(small(format!("{}.", capital(takes))).text_center())
+            .child(button_outline("choose", "Choose files...").on_click(cx.listener(Self::choose_files)));
+        // What can't be added comes first: the list is short and scrolls.
+        let bad = |f: &MyFile| matches!(f.state, FileState::Bad(_));
+        // (v200notefind: with something in the search box, only the files that have it; then the calculator's own)
+        let looking = !self.find.typed.trim().is_empty();
+        let line_of = |h: &Option<Hit>| match h {
+            Some(Hit::Line(l)) if looking => Some(l.clone()),
+            _ => None,
+        };
+        let under = |t: String, bad: bool| div().pr(px(34.)).text_size(px(13.)).line_height(px(18.)).text_color(if bad { rgb(RED) } else { rgb(GREY) }).child(t);
+        let on_it: Vec<_> = self.calc_files().into_iter().zip(&self.find.calc).filter(|(_, h)| h.is_some()).map(|((n, kind), h)| {
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(10.))
+                        .line_height(px(21.))
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(15.)).child(n.to_string()))
+                        .child(div().flex_none().text_size(px(13.)).text_color(rgb(GREY)).child("On calculator"))
+                        .child(div().flex_none().w(px(24.))),
+                )
+                .child(under(format!("{kind}{}", line_of(h).map_or(String::new(), |l| format!(": {l}"))), false))
+        }).collect();
+        let (top, rest): (Vec<_>, Vec<_>) = self.my_files.iter().enumerate().filter(|(i, _)| self.find.mine.get(*i).is_none_or(|h| h.is_some())).partition(|(_, f)| bad(f));
+        let none = looking && top.is_empty() && rest.is_empty() && on_it.is_empty();
+        let find_open = self.find_shown();
+        let find_box = find_open.then(|| self.find_box(cx));
+        let rows: Vec<_> = top.into_iter().chain(rest).map(|(i, f)| {
             let (kind, title, size, note, bad) = match &f.state {
                 FileState::Reading => ("Reading", f.name.clone(), String::new(), None, false),
                 FileState::Ready(it) => {
@@ -2639,7 +2751,9 @@ impl Installer {
                         (Some(p), None) => Some(p),
                         (None, n) => n.clone(),
                     };
-                    (it.kind.label(), it.title.clone(), kb(it.data.len() as u64), note, false)
+                    let shown = if it.name.is_empty() { it.title.clone() } else { it.name.clone() };
+                    let size = if self.on_calc(it) { "On calculator".to_string() } else { kb(it.data.len() as u64) };
+                    (it.kind.label(), shown, size, note, false)
                 }
                 FileState::Bad(e) => ("Can't add", f.name.clone(), String::new(), Some(e.clone()), true),
             };
@@ -2649,22 +2763,18 @@ impl Installer {
                 .child(
                     div()
                         .flex()
-                        .gap(px(8.))
-                        .text_size(px(14.))
-                        .line_height(px(18.))
-                        .child(div().w(px(104.)).flex_none().font_weight(FontWeight::SEMIBOLD).when(bad, |d| d.text_color(rgb(RED))).child(kind))
-                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.)).child(title))
-                        .child(div().w(px(64.)).flex_none().text_right().text_size(px(13.)).text_color(rgb(GREY)).child(size))
+                        .items_baseline()
+                        .gap(px(10.))
+                        .line_height(px(21.))
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(div().flex_none().text_size(px(13.)).text_color(rgb(GREY)).child(size))
                         .child(
-                            div()
-                                .id(SharedString::from(format!("rm-{i}")))
-                                .flex_none()
-                                .w(px(18.))
+                            word(SharedString::from(format!("rm-{i}")), "×")
+                                .w(px(24.))
+                                .text_size(px(17.))
                                 .text_center()
-                                .cursor_pointer()
-                                .text_color(rgb(GREY))
+                                .text_color(rgb(look::SOFT))
                                 .hover(|s| s.text_color(white()))
-                                .child("×")
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     if i < this.my_files.len() && !this.copying {
                                         this.my_files.remove(i);
@@ -2674,33 +2784,73 @@ impl Installer {
                                 })),
                         ),
                 )
-                .children(note.map(|n| {
-                    div().pl(px(112.)).pr(px(26.)).text_size(px(12.)).line_height(px(15.)).text_color(if bad { rgb(RED) } else { rgb(GREY) }).child(n)
-                }))
-        });
+                .child(under(match self.find.mine.get(i).and_then(line_of).or(note) {
+                    Some(n) => format!("{kind}: {n}"),
+                    None => kind.to_string(),
+                }, bad))
+        }).collect();
+        self.panel_box()
+            .child(drop)
+            .children(find_box.map(|b| b.flex_none()))
+            .when(!empty, |d| {
+                d.child(
+                    self.list("files-list").gap(px(10.)).children(rows).children(on_it).when(none, |d| d.child(small("No file has this. PDFs and pictures are found by their name only."))),
+                )
+            })
+    }
+
+    /// Beside the files: how many, the space they take, and what happens to them.
+    fn files_notes(&self) -> Vec<gpui::Div> {
+        let looking = !self.find.typed.trim().is_empty();
         let ready = self.files_ready();
         let total: u64 = ready.iter().map(|i| i.data.len() as u64).sum();
-        let summary = if self.my_files.is_empty() {
-            "Nothing added yet. Each file shows the space it takes on the calculator.".to_string()
+        let summary = if looking {
+            self.found_line()
+        } else if self.my_files.is_empty() {
+            String::new()
         } else if self.files_reading() {
             "Reading the files. Copy waits until they're done.".to_string()
         } else {
-            format!("{}, ready. On the calculator: CG100+, Database, then My files.", count_mb(ready.len(), total))
+            format!("{}, ready to copy.", count_mb(ready.len(), total))
         };
+        // A CG100+ from before 1.0.3 on the calculator reads only \CUDB\: the files are converted for it.
+        let old = (self.files_fmt() == Format::Cudb && self.look.is_some())
+            .then(|| "This calculator's CG100+ is older than 1.0.3, so the files are converted for it. Press Back, then Update, to have them copied as they are.");
         let (line, warn) = self.space_line();
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(drop)
-            .children(self.files_msg.clone().map(|m| div().text_size(px(13.)).text_color(rgb(RED)).child(m)))
-            .child(div().id("files-list").flex().flex_col().gap(px(6.)).max_h(px(260.)).overflow_y_scroll().children(rows))
-            .child(div().pt(px(2.)).text_size(px(13.)).line_height(px(18.)).child(summary))
-            .child(div().text_size(px(13.)).line_height(px(18.)).when(warn, |d| d.text_color(rgb(RED))).child(line))
-            .child(div().text_size(px(12.)).line_height(px(16.)).text_color(rgb(GREY)).child(
-                "Nothing is uploaded. Text goes as it is; pictures and PDF pages are redrawn for the calculator's screen, which zooms in on them.",
-            ))
+        let foot = if self.files_fmt() == Format::Folder {
+            "Nothing is uploaded. Files go on as they are; only PDFs and pictures it can't read, or far bigger than its screen, are redrawn here."
+        } else {
+            "Nothing is uploaded. Text goes as it is; pictures and PDF pages are redrawn for the calculator's screen, which zooms in on them."
+        };
+        let line = (!line.is_empty()).then(|| small(line).when(warn, |d| d.text_color(rgb(RED))));
+        let msg = self.files_msg.clone().map(|m| small(m).text_color(rgb(RED)));
+        self.fetched_line().into_iter().chain(msg).chain((!summary.is_empty()).then(|| small(summary))).chain(line).chain(old.map(small)).chain([small(foot).text_color(rgb(GREY))]).collect()
     }
+
+    /// v110files: "2 tables saved on the calculator copied to ...", with Open folder; None when none came.
+    fn fetched_line(&self) -> Option<gpui::Div> {
+        let folder = self.fetch_folder.clone()?;
+        let line = fromcalc::line(&fromcalc::Fetched { copied: self.fetched.clone(), folder: folder.clone(), ..Default::default() })?;
+        Some(small(line).child(div().flex().child(link("fetched", "Open folder").on_click(move |_, _, _| log::open_folder(&folder)))))
+    }
+
+
+    /// Add files' headline and line: plug in with USB Flash, then drop or choose.
+    fn myfiles_screen(&self) -> (String, String, Option<f32>) {
+        if self.copying {
+            return ("Copying.".into(), "Your files go in CG100+'s My files.".into(), Some(self.progress));
+        }
+        let meanwhile = " You can pick the files meanwhile.";
+        let body = match (&self.drive, &self.usb) {
+            (Some(_), _) => "Drop them here or press Choose files. They go in CG100+'s My files.".to_string(),
+            (None, Usb::Update) => format!("The calculator is in OS Update mode. Unplug the cable, plug it back in, and press OK for USB Flash.{meanwhile}"),
+            (None, Usb::Link) => format!("{TO_FLASH}{meanwhile}"),
+            (None, Usb::Storage) => "Opening the calculator's storage.".to_string(),
+            (None, _) => format!("Plug in the calculator and press OK for USB Flash.{meanwhile}"),
+        };
+        ("Add files.".into(), body, None)
+    }
+
 }
 
 fn capital(s: &str) -> String {
@@ -2708,34 +2858,83 @@ fn capital(s: &str) -> String {
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
+/// A small underlined link that opens `url` in the browser and doesn't tick the row under it.
+fn page_link(id: impl Into<SharedString>, text: &'static str, url: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id.into())
+        .flex_none()
+        .cursor_pointer()
+        .text_color(white())
+        .underline()
+        .child(text)
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            log::line(&format!("open {url}"));
+            open::web(url, cx);
+        })
+}
+
 impl Installer {
-    /// First screen: Erase and restore, a link and not a button, so it isn't pressed by habit.
-    fn recover_row(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let on = self.allowed && self.usb == Usb::Update && !self.self_updating() && self.admin_rx.is_none();
-        let link = div().id("recover").text_color(white()).underline().child("Erase and restore");
-        div()
-            .flex()
-            .gap(px(10.))
-            .text_size(px(14.))
-            .line_height(px(20.))
-            .child(div().w(px(128.)).flex_none().font_weight(FontWeight::SEMIBOLD).child(if on {
-                link.cursor_pointer().on_click(cx.listener(Self::ask_recover))
-            } else {
-                link.opacity(0.5)
-            }))
-            .child(div().flex_1().min_w_0().child(
-                "Only for a model 875 that says File System ERROR. Deletes every file on it and puts Casio's own OS back. Choose OS Update for this.",
-            ))
+    /// The steps of what is under way, for the line at the top.
+    fn steps(&self) -> &'static [(Step, &'static str)] {
+        // A write with the files around it, from the moment that's known.
+        let around = self.saved.is_some() || self.kept.is_some() || matches!(self.step, Step::Files | Step::Ready);
+        if matches!(self.step, Step::Connect | Step::More | Step::Restore | Step::Storage | Step::Rescue) || self.apps_only || self.mine_mode {
+            return &[];
+        }
+        // Choosing the parts comes before the steps, not at the CG100+ one.
+        if self.step == Step::Plus && !self.flow_written {
+            return &[];
+        }
+        if self.action == Action::Recover875 {
+            return &[(Step::Confirm, "Confirm"), (Step::Flash, "Restore"), (Step::Done, "Done")];
+        }
+        if self.flow && around {
+            &[(Step::Files, "Save files"), (Step::Flash, "Write the OS"), (Step::PutBack, "Files back"), (Step::Plus, "CG100+"), (Step::Done, "Done")]
+        } else if self.flow {
+            &[(Step::Flash, "Write the OS"), (Step::Plus, "CG100+"), (Step::Done, "Done")]
+        } else if self.step == Step::Plus || self.plus_done.is_some() {
+            &[]
+        } else if around && self.action == Action::Restore {
+            &[(Step::Files, "Save files"), (Step::Flash, "Restore"), (Step::PutBack, "Files back"), (Step::Done, "Done")]
+        } else if around {
+            &[(Step::Files, "Save files"), (Step::Flash, "Write the OS"), (Step::PutBack, "Files back"), (Step::Apps, "Menu"), (Step::Done, "Done")]
+        } else if self.action == Action::Restore {
+            &[(Step::Flash, "Restore"), (Step::Done, "Done")]
+        } else {
+            &[(Step::Flash, "Write the OS"), (Step::Apps, "Menu"), (Step::Done, "Done")]
+        }
     }
 
+    /// The list on the right, on the pages that have one instead of the calculator.
+    fn panel(&mut self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if let Some((_, b)) = self.error.clone().filter(|_| self.more) {
+            return Some(self.details(&b));
+        }
+        if self.error.is_some() || self.copying || self.getting.is_some() {
+            return None;
+        }
+        match self.step {
+            Step::More => Some(self.more_view(cx)),
+            // After an OS write the cable comes first, and the list once the calculator is there.
+            Step::Apps if self.apps_only || self.drive.is_some() => Some(self.picker(cx)),
+            Step::MyFiles => Some(self.files_panel(cx)),
+            Step::Plus if !self.go => Some(self.ticks_view(cx)),
+            Step::Storage => Some(self.sizes_view(cx)),
+            Step::Confirm => Some(self.confirm_panel()),
+            _ => None,
+        }
+    }
+
+    /// Erase and restore: what to know first, and the word to type.
     fn confirm_panel(&self) -> gpui::Div {
         let line = |s: &'static str| div().flex().gap(px(8.)).child(div().flex_none().child("•")).child(div().flex_1().min_w_0().child(s));
-        div()
+        self.panel_box()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .text_size(px(14.))
-            .line_height(px(20.))
+            .gap(px(12.))
+            .text_size(px(16.))
+            .line_height(px(23.))
             .child(line("Put fresh batteries in the calculator, and plug the computer into its charger."))
             .child(line("It takes about 8 minutes. Don't unplug or restart the calculator before it's done: cut off while the OS is being written, it may not start again."))
             .child(line("Quit other CASIO programs, and turn off fxASPIDriver2 in the Mac's System Settings if it's there."))
@@ -2743,7 +2942,7 @@ impl Installer {
             .child(div().pt(px(8.)).font_weight(FontWeight::SEMIBOLD).child(if self.usb == Usb::Update {
                 "To go on, type ERASE:"
             } else {
-                "Plug the calculator in and choose OS Update. Then type ERASE:"
+                "Choose OS Update on the calculator. Then type ERASE:"
             }))
             .child(
                 div()
@@ -2759,255 +2958,192 @@ impl Installer {
                     .child(format!("{}|", self.typed)),
             )
     }
-}
 
-/// A small underlined link that opens `url` in the browser and doesn't tick the row under it.
-fn page_link(id: impl Into<SharedString>, text: &'static str, url: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id.into())
-        .flex_none()
-        .cursor_pointer()
-        .text_color(white())
-        .underline()
-        .child(text)
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            log::line(&format!("open {url}"));
-            cx.open_url(url);
-        })
-}
+    /// Small lines under the words.
+    fn notes(&self, cx: &mut Context<Self>) -> Vec<gpui::Div> {
+        if self.error.is_some() || self.copying || self.flashing || self.getting.is_some() {
+            return vec![];
+        }
+        match self.step {
+            Step::Connect => self.home_notes(cx),
+            Step::Done => self.note_875().filter(|_| self.plus_done.is_some()).into_iter().chain([self.discord_line(cx)]).collect(),
+            Step::More => self.address(cx).into_iter().collect(),
+            Step::Plus if !self.go => self.ticks_notes(),
+            Step::Plus => self.note_875().into_iter().collect(),
+            Step::MyFiles => self.files_notes(),
+            Step::Restore | Step::Storage | Step::Rescue | Step::Confirm => self.admin_note().into_iter().collect(),
+            Step::Apps if self.apps_only || self.drive.is_some() => {
+                let (line, warn) = self.space_line();
+                let nomenu = self.apps_only && self.look.as_ref().is_some_and(|l| l.menu == Menu::Missing);
+                let mut v = vec![small(line).when(warn, |d| d.text_color(rgb(RED)))];
+                if nomenu {
+                    v.push(small("There's no add-in menu on this calculator, so these won't open yet. Get CG100+ puts it on; for the menu alone, choose OS Update and press Add-in menu only.").text_color(rgb(RED)));
+                }
+                v.extend(self.maybe_875().filter(|_| self.apps_only));
+                v.push(small("Beta: built for the CG100, not yet played on one.").text_color(rgb(GREY)));
+                v.push(small("Built with gint and the fxSDK by Lephenixnoir.").text_color(rgb(GREY)));
+                v
+            }
+            _ => vec![],
+        }
+    }
 
-impl Render for Installer {
-    fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (headline, body, bar) = self.screen();
-
-        // A write with the files around it, from the moment that's known.
-        let around = self.step != Step::Connect
-            && (self.saved.is_some() || self.kept.is_some() || (self.step == Step::Files) || (self.step == Step::Ready));
-        let shown: &[(Step, &str)] = if around && self.action == Action::Restore {
-            &[
-                (Step::Connect, "Connect"),
-                (Step::Files, "Save files"),
-                (Step::Flash, "Restore"),
-                (Step::PutBack, "Files back"),
-                (Step::Done, "Done"),
-            ]
-        } else if around {
-            &[
-                (Step::Connect, "Connect"),
-                (Step::Files, "Save files"),
-                (Step::Flash, "Flash"),
-                (Step::PutBack, "Files back"),
-                (Step::Apps, "Apps"),
-                (Step::Done, "Done"),
-            ]
-        } else if self.up_mode && self.step != Step::Connect {
-            &[(Step::Connect, "Connect"), (Step::Update, "Update"), (Step::Done, "Done")]
-        } else if self.apps_only && self.step != Step::Connect {
-            &[(Step::Connect, "Connect"), (Step::Apps, "Apps"), (Step::Done, "Done")]
-        } else if self.action == Action::Recover875 && self.step != Step::Connect {
-            &[(Step::Connect, "Connect"), (Step::Confirm, "Confirm"), (Step::Flash, "Restore"), (Step::Done, "Done")]
-        } else if self.action == Action::Restore && self.step != Step::Connect {
-            &[(Step::Connect, "Connect"), (Step::Flash, "Restore"), (Step::Done, "Done")]
-        } else {
-            &[(Step::Connect, "Connect"), (Step::Flash, "Flash"), (Step::Apps, "Apps"), (Step::Done, "Done")]
-        };
-        let steps = div().flex().gap(px(18.)).text_size(px(13.)).children(
-            shown.iter().map(
-                |&(s, label)| {
-                    let d = div().child(label);
-                    if s == self.step || (s == Step::Flash && self.step == Step::Ready) {
-                        d.text_color(rgb(RED)).font_weight(FontWeight::SEMIBOLD)
-                    } else {
-                        d.text_color(white())
-                    }
-                },
-            ),
-        );
-
-        let progress_track = div().h(px(3.)).w_full().rounded(px(2.)).bg(rgb(TRACK)).child(
-            div().h_full().rounded(px(2.)).bg(rgb(RED)).w(relative(bar.unwrap_or(0.0).clamp(0.0, 1.0))),
-        );
-
-        let picker = (self.step == Step::Apps && self.error.is_none() && !self.copying).then(|| self.picker(cx));
-        let up_lines =
-            (self.step == Step::Update && self.error.is_none() && !self.copying && self.up_rx.is_none()).then(|| self.update_lines());
-
-        // First screen: what each action does, in plain words.
-        let choices = (self.step == Step::Connect && self.error.is_none() && !self.copying).then(|| {
-            let row = |name: &'static str, what: String| {
-                div()
-                    .flex()
-                    .gap(px(10.))
-                    .text_size(px(14.))
-                    .line_height(px(20.))
-                    .child(div().w(px(128.)).flex_none().font_weight(FontWeight::SEMIBOLD).child(name))
-                    .child(div().flex_1().min_w_0().child(what))
-            };
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(row("Jailbreak", "Installs the add-in menu and makes the storage 15 MB. Open the menu with HOME, then TOOLS.".into()))
-                .child(self.storage_tick(cx))
-                .child(row("Restore stock OS", restore_line()))
-                .children(CAN_RECOVER.then(|| self.recover_row(cx)))
-                .child(row("Add apps", "Copies games and apps to a calculator that's already jailbroken. Choose USB Flash for this.".into()))
-                .child(row(
-                    "Update CG100+",
-                    format!(
-                        "Puts this app's CG100+ ({}) on the calculator and changes nothing else. Open CG100+ with the cable in, or choose USB Flash.",
-                        payload::cgos_build()
-                    ),
-                ))
-        });
-
-        let confirm = (self.step == Step::Confirm && self.error.is_none()).then(|| self.confirm_panel());
-
-        let self_up = self.self_up_line(cx);
-        let folder = self.saved.as_ref().map(|s| s.folder.clone()).or_else(|| self.kept.clone()).filter(|_| !self.flashing && !self.copying);
-        let action: Option<gpui::Stateful<gpui::Div>> = if self.flashing || self.copying || self.up_rx.is_some() {
-            None
-        } else if self.error.is_some() {
+    /// The buttons of this screen. The red one is always the first, in the same place.
+    fn acts(&self, cx: &mut Context<Self>) -> Acts {
+        const FLASH: &str = "Waiting for USB Flash";
+        const UPDATE: &str = "Waiting for OS Update";
+        let back = |cx: &mut Context<Self>| button_outline("back", "Back").on_click(cx.listener(Self::reset));
+        let over = |cx: &mut Context<Self>| button_outline("back", "Start over").on_click(cx.listener(Self::reset));
+        if self.error.is_some() {
             // After a rescue the next step is the write itself.
             let retry = self.cut_off || !matches!(self.fail, Some(Why::OsError) | Some(Why::Refused));
             let rescue = matches!(self.fail, Some(Why::OsError)) || (self.rescuing && !self.cut_off);
-            match self.step {
+            return match self.step {
+                _ if self.fetch_failed => self.fetch_acts(cx),
+                Step::Plus if self.eject_only => Acts::main(button("eject", "Eject").on_click(cx.listener(Self::eject_plus))),
+                Step::Plus => Acts::main(button("ok", "OK").on_click(cx.listener(Self::home_again))),
                 // Cut off: go on at once, while the flasher may still be running. Nothing written: ask again.
-                Step::Flash if self.action == Action::Recover875 && !self.cut_off => {
-                    let back = button_outline("back", "Start over").on_click(cx.listener(Self::reset));
-                    let again = (retry && self.usb == Usb::Update)
-                        .then(|| button("again", Action::Recover875.label()).on_click(cx.listener(Self::ask_recover)));
-                    Some(div().id("actions").flex().gap(px(12.)).child(back).children(again))
+                Step::Flash if self.action == Action::Recover875 && !self.cut_off && !self.rescuing => {
+                    let a = if !retry {
+                        Acts::default()
+                    } else if self.usb == Usb::Update {
+                        Acts::main(button("again", Action::Recover875.label()).on_click(cx.listener(Self::ask_recover)))
+                    } else {
+                        Acts::wait(UPDATE)
+                    };
+                    a.with(over(cx))
                 }
                 Step::Flash if rescue && !self.cut_off => {
-                    let r = button("rescue", "Rescue");
-                    let r = if self.usb == Usb::Update { r.on_click(cx.listener(Self::start_rescue)) } else { dim(r) };
-                    Some(
-                        div()
-                            .id("actions")
-                            .flex()
-                            .gap(px(12.))
-                            .child(button_outline("back", "Start over").on_click(cx.listener(Self::reset)))
-                            .child(r),
-                    )
+                    let a = if self.usb == Usb::Update { Acts::main(button("rescue", "Rescue").on_click(cx.listener(Self::start_rescue))) } else { Acts::wait("Waiting for the calculator") };
+                    a.with(over(cx))
                 }
-                Step::Flash if retry && self.usb == Usb::Update => {
-                    Some(button("flash", self.action.label()).on_click(cx.listener(Self::start_flash)))
-                }
-                Step::Flash if self.cut_off => None,
-                Step::Flash => Some(button("back", "Start over").on_click(cx.listener(Self::reset))),
-                Step::Apps if self.eject_only => {
-                    Some(button("eject", "Eject").on_click(cx.listener(Self::start_copy)))
-                }
-                // Back to the same step, where the button is.
-                Step::Files | Step::PutBack => Some(button("ok", "OK").on_click(cx.listener(Self::dismiss))),
-                // Back to the picker, where Copy is (after a space refusal the picks need changing).
-                Step::Apps => Some(button("ok", "OK").on_click(cx.listener(Self::dismiss))),
-                Step::Update if self.eject_only => Some(button("eject", "Eject").on_click(cx.listener(Self::start_update))),
-                // Back to the Update screen, which now says which route is left.
-                Step::Update => Some(button("ok", "OK").on_click(cx.listener(Self::dismiss))),
-                _ => None,
+                Step::Flash if retry && self.usb == Usb::Update => Acts::main(button("flash", self.go_label()).on_click(cx.listener(Self::start_flash))),
+                Step::Flash if self.cut_off => Acts::wait("Waiting for the calculator"),
+                Step::Flash => Acts::main(button("back", "Start over").on_click(cx.listener(Self::reset))),
+                Step::Apps | Step::MyFiles if self.eject_only => Acts::main(button("eject", "Eject").on_click(cx.listener(Self::start_copy))),
+                // Back to the same step, where the button is (after a space refusal the picks need changing).
+                Step::Files | Step::PutBack | Step::Apps | Step::MyFiles => Acts::main(button("ok", "OK").on_click(cx.listener(Self::dismiss))),
+                _ => Acts::default(),
+            };
+        }
+        match self.step {
+            Step::Confirm if self.asks_admin() => self.admin_acts(cx).with(back(cx)),
+            Step::Confirm if self.usb != Usb::Update => Acts::wait(UPDATE).with(back(cx)),
+            Step::Confirm => {
+                let b = button("erase", Action::Recover875.label());
+                Acts::main(if self.can_erase() { b.on_click(cx.listener(Self::start_recover)) } else { dim(b) }).with(back(cx))
             }
-        } else {
-            match self.step {
-                Step::Connect => {
-                    // The app's own update is being fetched: nothing starts until it's in (or failed).
-                    let free = !self.self_updating() && self.admin_rx.is_none();
-                    let update = free && self.allowed && self.usb == Usb::Update;
-                    let flash = free && self.usb == Usb::Storage;
-                    let restore = button_outline("restore", Action::Restore.label());
-                    let add = button_outline("addapps", "Add apps");
-                    let upd = button_outline("update", "Update CG100+");
-                    let upd_lit = free && matches!(self.usb, Usb::Storage | Usb::Link);
-                    let jb = button("jailbreak", Action::Jailbreak.label());
-                    Some(
-                        div()
-                            .id("actions")
-                            .flex()
-                            .gap(px(12.))
-                            .child(if update {
-                                restore.on_click(cx.listener(Self::start_restore))
-                            } else {
-                                dim(restore)
-                            })
-                            .child(if flash { add.on_click(cx.listener(Self::start_add_apps)) } else { dim(add) })
-                            .child(if upd_lit { upd.on_click(cx.listener(Self::start_update_screen)) } else { dim(upd) })
-                            .child(if self.asks_admin() {
-                                let b = button("admin", "Get permission");
-                                if free { b.on_click(cx.listener(Self::start_admin)) } else { dim(b) }
-                            } else if update {
-                                jb.on_click(cx.listener(Self::start_jailbreak))
-                            } else {
-                                dim(jb)
-                            }),
-                    )
-                }
-                Step::Apps => {
-                    let copy = button("copy", "Copy");
-                    let copy = if self.can_copy() { copy.on_click(cx.listener(Self::start_copy)) } else { dim(copy) };
-                    let files = button_outline("files", if self.files_view { "Apps" } else { "Add files" });
-                    let files = if self.blocked().is_none() { files.on_click(cx.listener(Self::toggle_files_view)) } else { dim(files) };
-                    Some(
-                        div()
-                            .id("actions")
-                            .flex()
-                            .gap(px(12.))
-                            .when(self.apps_only, |d| d.child(button_outline("back", "Back").on_click(cx.listener(Self::reset))))
-                            .child(files)
-                            .child(copy),
-                    )
-                }
-                Step::Confirm => {
-                    let go = button("erase", Action::Recover875.label());
-                    let go = if self.can_erase() { go.on_click(cx.listener(Self::start_recover)) } else { dim(go) };
-                    Some(
-                        div()
-                            .id("actions")
-                            .flex()
-                            .gap(px(12.))
-                            .child(button_outline("back", "Back").on_click(cx.listener(Self::reset)))
-                            .child(go),
-                    )
-                }
-                Step::Files | Step::Ready => {
-                    let back = button_outline("back", "Back").on_click(cx.listener(Self::reset));
-                    let go = if self.step == Step::Ready {
-                        let b = button("flash", self.action.label());
-                        if self.usb == Usb::Update { b.on_click(cx.listener(Self::start_flash)) } else { dim(b) }
-                    } else {
-                        let look = self.look.as_ref().filter(|_| self.drive.is_some());
-                        let same = look.is_some_and(|l| l.layout() == self.want());
-                        let b = button("save", if same { "Next" } else { "Copy files off" });
-                        if look.is_some_and(|l| same || self.fits(l).is_ok()) { b.on_click(cx.listener(Self::start_save)) } else { dim(b) }
-                    };
-                    // Once the calculator's been cleared there's no way back, only on.
-                    let done = self.broken.is_some() && self.saved.is_some();
-                    Some(div().id("actions").flex().gap(px(12.)).when(!done, |d| d.child(back)).child(go))
-                }
-                Step::PutBack => {
-                    let b = button("putback", "Put files back");
-                    Some(if self.drive.is_some() && self.look.is_some() { b.on_click(cx.listener(Self::start_back)) } else { dim(b) })
-                }
-                Step::Update => {
-                    let go = button("go", "Update");
-                    let go = if self.can_update() { go.on_click(cx.listener(Self::start_update)) } else { dim(go) };
-                    Some(
-                        div()
-                            .id("actions")
-                            .flex()
-                            .gap(px(12.))
-                            .child(button_outline("back", "Back").on_click(cx.listener(Self::reset)))
-                            .child(go),
-                    )
-                }
-                Step::Done => Some(button("quit", "Quit").on_click(cx.listener(Self::quit))),
-                _ => None,
+            Step::Connect => self.home_acts(cx),
+            Step::More => Acts::default().with(back(cx)),
+            Step::Plus => self.plus_acts(cx),
+            Step::Restore | Step::Storage | Step::Rescue => self.page_acts(cx).with(back(cx)),
+            Step::Apps | Step::MyFiles => {
+                let copy = button("copy", "Copy");
+                let a = if self.can_copy() {
+                    Acts::main(copy.on_click(cx.listener(Self::start_copy)))
+                } else if self.drive.is_none() {
+                    Acts::wait(FLASH)
+                } else {
+                    Acts::main(dim(copy))
+                };
+                a.maybe(self.apps_only || self.step == Step::MyFiles, || back(cx))
+                    .maybe(self.step == Step::Apps && self.apps_only && self.usb == Usb::Update && self.allowed, || button_outline("menu-only", "Add-in menu only").on_click(cx.listener(Self::start_jailbreak)))
             }
-        };
+            Step::Files | Step::Ready => {
+                let a = if self.step == Step::Ready {
+                    if self.usb == Usb::Update { Acts::main(button("flash", self.go_label()).on_click(cx.listener(Self::start_flash))) } else { Acts::wait(UPDATE) }
+                } else if self.drive.is_none() {
+                    Acts::wait(FLASH)
+                } else {
+                    let same = self.look.as_ref().is_some_and(|l| l.layout() == self.want());
+                    let b = button("save", if same { "Next" } else { "Copy files off" });
+                    Acts::main(if self.look.as_ref().is_some_and(|l| same || self.fits(l).is_ok()) { b.on_click(cx.listener(Self::start_save)) } else { dim(b) })
+                };
+                a.maybe(self.can_back(), || back(cx))
+            }
+            Step::PutBack if self.drive.is_none() => Acts::wait(FLASH),
+            Step::PutBack => {
+                let b = button("putback", "Put files back");
+                Acts::main(if self.look.is_some() { b.on_click(cx.listener(Self::start_back)) } else { dim(b) })
+            }
+            // Every Done but Restore's offers Add files (My files' own: Add more).
+            Step::Done => {
+                let quit = Acts::main(button("quit", "Quit").on_click(cx.listener(Self::quit)));
+                if matches!(self.action, Action::Restore | Action::Recover875) && !self.mine_mode && !self.apps_only {
+                    return quit;
+                }
+                quit.with(button_outline("addfiles", if self.mine_mode { "Add more" } else { "Add files" }).on_click(cx.listener(Self::start_myfiles)))
+            }
+            Step::Flash => Acts::default(),
+        }
+    }
 
-        let takes_drop = self.step == Step::Apps && self.error.is_none() && !self.copying && self.blocked().is_none();
+    /// What the calculator looks like now, or has to.
+    fn shot(&self) -> Shot {
+        let cable = if self.usb == Usb::None { Cable::Enter } else { Cable::Replug };
+        let (flash, update) = (Shot::Front("flash", cable), Shot::Front("update", cable));
+        if self.error.is_some() {
+            let stopped = matches!(self.step, Step::Files | Step::PutBack | Step::Apps | Step::MyFiles | Step::Plus);
+            return match self.fail {
+                _ if self.fetch_failed && self.usb == Usb::Storage => Shot::Front("mass", Cable::In),
+                _ if self.fetch_failed => flash,
+                _ if self.eject_only => Shot::Front("mass", Cable::In),
+                _ if stopped => flash,
+                Some(Why::OsError) => Shot::Back,
+                Some(Why::WrongMode | Why::Before | Why::WipeCut) => update,
+                _ => Shot::Hold,
+            };
+        }
+        if self.flashing || self.copying {
+            return Shot::Hold;
+        }
+        let here = match self.usb {
+            Usb::Update => Shot::Front("receive", Cable::In),
+            _ => Shot::Front("mass", Cable::In),
+        };
+        match self.step {
+            _ if self.getting.is_some() => here,
+            Step::Connect => match self.usb {
+                Usb::Link => Shot::Front("open", Cable::In),
+                Usb::Storage if self.look.is_some() || self.look_err.is_none() => here,
+                Usb::Update => here,
+                _ => flash,
+            },
+            Step::Ready | Step::Restore if self.usb == Usb::Update => here,
+            Step::Ready | Step::Restore => update,
+            Step::Rescue => Shot::Hold,
+            Step::Done if matches!(self.action, Action::Restore | Action::Recover875) && !self.mine_mode && !self.apps_only => Shot::Front("stock", Cable::Out),
+            Step::Done => Shot::Front("list", Cable::Out),
+            _ if self.drive.is_some() && self.look_err.is_none() => here,
+            _ => flash,
+        }
+    }
+
+    /// Beside a list there is room for the calculator's display alone, when the cable is what's next.
+    fn peek(&self) -> Option<&'static str> {
+        match self.step {
+            _ if self.error.is_some() || self.drive.is_some() => None,
+            Step::Apps | Step::MyFiles => Some("flash"),
+            Step::Storage if self.usb != Usb::Update => Some("update"),
+            Step::Confirm if self.usb != Usb::Update => Some("update"),
+            _ => None,
+        }
+    }
+}
+
+impl Render for Installer {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.step == Step::MyFiles && self.error.is_none() && !self.copying {
+            self.refind();
+            let open = self.find_shown();
+            if open && !self.find.open {
+                w.focus(&self.find_keys);
+            }
+            self.find.open = open;
+        } else {
+            self.find.open = false;
+        }
+        let takes_drop = self.step == Step::MyFiles && self.error.is_none() && !self.copying && self.blocked().is_none();
         div()
             .size_full()
             .track_focus(&self.focus)
@@ -3018,88 +3154,43 @@ impl Render for Installer {
                     cx.notify();
                 }))
             })
+            .on_any_mouse_down(cx.listener(|_, _, _, cx| {
+                look::keys(false);
+                cx.notify();
+            }))
             .font_family(self.font.clone())
             .bg(rgb(0x000000))
             .text_color(white())
-            .flex()
-            .flex_col()
-            .px(px(36.))
-            .pt(px(28.))
-            .pb(px(30.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(img(self.icon.clone()).size(px(34.)))
-                            .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child("Casio Unlocked")),
-                    )
-                    .child(steps),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .text_size(px(26.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .when(self.error.is_some(), |d| d.text_color(rgb(RED)))
-                            .child(headline),
-                    )
-                    .child(div().text_size(px(15.)).line_height(px(22.)).child(body))
-                    .children(self.error.as_ref().and(log::path()).map(|p| {
-                        div().pt(px(6.)).text_size(px(13.)).line_height(px(18.)).text_color(rgb(GREY)).child(format!(
-                            "What happened is saved in {}. Send that file when you ask for help.",
-                            p.display()
-                        ))
-                    }))
-                    .children(choices.map(|c| div().pt(px(10.)).child(c)))
-                    .children(confirm.map(|c| div().pt(px(6.)).child(c)))
-                    .children(self_up.map(|t| div().pt(px(8.)).child(t)))
-                    .children(picker.map(|t| div().pt(px(6.)).child(t)))
-                    .children(up_lines.map(|t| div().pt(px(6.)).child(t))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(24.))
-                    .h(px(40.))
-                    .child(div().flex_1().child(if bar.is_some() { progress_track } else { div() }))
-                    .children(bar.filter(|b| *b > 0.0).map(|b| {
-                        div().w(px(40.)).text_size(px(13.)).text_right().child(format!("{}%", (b * 100.0) as u32))
-                    }))
-                    .children(
-                        (self.error.is_some() && log::path().is_some())
-                            .then(|| button_outline("log", "Show log").on_click(|_, _, _| log::show())),
-                    )
-                    .children(folder.map(|f| button_outline("folder", "Show folder").on_click(move |_, _, _| log::open_folder(&f))))
-                    .children(action),
-            )
+            .child(self.page(w, cx))
     }
+}
+
+/// `casio-unlocked discord`: what the Discord button does, without a window (Wine can't draw this one).
+#[cfg(windows)]
+pub fn discord() -> i32 {
+    open::win_web(DISCORD);
+    0
 }
 
 pub fn run() {
     Application::new().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(720.), px(800.)), cx);
+        look::ask_motion();
+        // It opens with room for the calculator; a small display gets a small window.
+        let area = cx.primary_display().map_or(size(px(1280.), px(800.)), |d| d.bounds().size);
+        // (lower only where the button would be off the display: 1920 x 1080 at 200 %)
+        let least = size(px(720.), px(640.).min(area.height - px(90.)).max(px(450.)));
+        let fit = size(px(960.).min(area.width - px(40.)), px(760.).min(area.height - px(90.)));
+        let bounds = Bounds::centered(None, size(fit.width.max(least.width), fit.height.max(least.height)), cx);
         let window = cx
             .open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(least),
                     titlebar: Some(TitlebarOptions {
                         title: Some("Casio Unlocked".into()),
                         ..Default::default()
                     }),
-                    is_resizable: false,
+                    is_resizable: true,
                     app_id: Some("casio-unlocked".into()),
                     ..Default::default()
                 },
@@ -3110,10 +3201,11 @@ pub fn run() {
         let _ = window.update(cx, |view, window, cx| {
             let v = cx.entity().downgrade();
             let _ = view;
+            look::keyboard(v.clone(), cx);
             window.on_window_should_close(cx, move |_, cx| {
                 v.upgrade().is_none_or(|v| {
                     let s = v.read(cx);
-                    !(s.flashing || s.copying || s.up_rx.is_some() || s.self_updating())
+                    !(s.flashing || s.copying || s.self_updating())
                 })
             });
         });

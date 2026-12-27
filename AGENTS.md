@@ -41,7 +41,8 @@ CI (`.github/workflows/ci.yml`) builds with the stub payload on every push and P
   for that step. The selftest's mock calculator is the only device you use on your own.
 - Every file written to a calculator is checked against `payload/SHA256SUMS` first, and OS images against CASIO's
   checksum. Never weaken, skip or bypass those checks, not even behind a flag.
-- Model rules are deliberate: 876 on any OS, 875 on 02.00.0202 / 02.00.2202 only, 875 on 02.10 refused. Don't
+- Model rules are deliberate: 876 on any OS; 875 (experimental) on CASIO's 02.00, 02.10 and 02.20 only, its storage left alone
+  unless built with `storage-875` (15 MB on 02.00 and 02.20; run on a real 875 on 02.20 only, 27 Dec 2026). Don't
   widen them without a real calculator of that kind tested.
 - The Linux flash runs as root through pkexec: keep that part small, take no paths or commands from outside, and
   never add network access to it.

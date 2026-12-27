@@ -1,7 +1,7 @@
 //! Platform glue: which mode the calc is in, and running the flash job with the rights it needs.
 
-use crate::job::{self, Job, Msg, Why};
-use crate::link::{self, UpFail, UpMsg};
+use crate::hold;
+use crate::job::{self, Held, Job, Msg, Why};
 use crate::log;
 use crate::payload::{self, Action};
 use crate::proto::{self, Event, Fail, Stage};
@@ -21,8 +21,17 @@ pub enum Usb {
 }
 
 pub fn usb() -> Usb {
+    #[cfg(feature = "fake-drive")]
+    if let Some(now) = crate::storage::fake_usb() {
+        return match now.split(' ').next() {
+            Some("os") => Usb::Update,
+            Some("flash") => Usb::Storage,
+            Some("link") => Usb::Link,
+            _ => Usb::None,
+        };
+    }
     #[cfg(target_os = "linux")]
-    let (pids, link) = (crate::sg::casio_products(), crate::usbfs::find().is_some());
+    let (pids, link) = (crate::sg::casio_products(), crate::usbfs::link_present());
     #[cfg(windows)]
     let (pids, link) = (crate::spt::casio_products(), crate::spt::link_present());
     #[cfg(target_os = "macos")]
@@ -100,6 +109,11 @@ fn settle() -> bool {
     false
 }
 
+fn busy() -> Msg {
+    log::line("another Casio Unlocked is working on the calculator");
+    Msg::Failed(Why::Busy, "another Casio Unlocked is working on the calculator".into())
+}
+
 /// Opens the calc and runs the flash, trying again by itself (up to 3 more times) when a try fails
 /// before anything was written. From the install logs (3-4 Dec), every such failure cleared on a manual
 /// retry: Windows error 55 when Jailbreak is pressed while the calc is still settling on USB or drops
@@ -111,6 +125,10 @@ fn settle() -> bool {
 /// falls back to the drive size seen in USB Flash mode, or asks for USB Flash mode (layout::decide).
 fn flash_retrying(job: Job, send: &mut dyn FnMut(Msg)) {
     const TRIES: u32 = 4;
+    let Some(_one) = hold::one() else { return send(busy()) };
+    let _awake = hold::awake();
+    let mut held_send = Held::new(send);
+    let mut send = |m| held_send.send(m);
     for n in 1..=TRIES {
         let mut held = None;
         let mut keep = |m: Msg| match m {
@@ -183,6 +201,26 @@ pub fn reopen_as_admin() -> mpsc::Receiver<Result<(), String>> {
 /// Starts the flash. Messages arrive on the receiver; the last one is Done or Failed.
 pub fn start_flash(job: Job) -> mpsc::Receiver<Msg> {
     let (tx, rx) = mpsc::channel();
+    // Test builds: an OS write that is only played, so the steps around it can be walked through.
+    #[cfg(feature = "fake-drive")]
+    if crate::storage::fake_usb().is_some() {
+        std::thread::spawn(move || {
+            let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
+            let image = if job.storage { "os-2.20-cu-876-storage.bin" } else { "os-2.20-cu-876.bin" };
+            log::line(&format!("fake calculator: playing {}", job.arg()));
+            for e in [Event::Model("876".into()), Event::Version("02.20.0000".into()), Event::Image(image.into()), Event::WipeStarted, Event::WriteStarted] {
+                let _ = tx.send(Msg::Ev(e));
+                pause();
+            }
+            for n in 1..=10 {
+                let _ = tx.send(Msg::Ev(Event::Progress(n, 10)));
+                pause();
+            }
+            let _ = tx.send(Msg::Ev(Event::Verified));
+            let _ = tx.send(Msg::Done(job.action, payload::Kit::M876));
+        });
+        return rx;
+    }
     #[cfg(windows)]
     std::thread::spawn(move || {
         flash_retrying(job, &mut |m| {
@@ -259,6 +297,7 @@ pub fn start_rescue() -> mpsc::Receiver<Msg> {
 }
 
 fn rescue() -> Msg {
+    let Some(_one) = hold::one() else { return busy() };
     let r = open().and_then(|mut tr| proto::unstick(&mut tr));
     log::line(&format!("rescue: {r:?}"));
     match r {
@@ -339,125 +378,15 @@ fn linux_helper(arg: &str, tx: mpsc::Sender<Msg>) {
     }
 }
 
-/// Update CG100+ over its own link. Messages arrive on the receiver; the last one is Done or Failed.
-pub fn start_cable_update() -> mpsc::Receiver<UpMsg> {
-    let (tx, rx) = mpsc::channel();
-    #[cfg(target_os = "linux")]
-    std::thread::spawn(move || {
-        let direct = unsafe { libc::geteuid() } == 0 || crate::usbfs::writable();
-        let mut on_line = |line: &str| match UpMsg::parse(line) {
-            Some(m) => {
-                let end = matches!(m, UpMsg::Done(_) | UpMsg::Failed(_));
-                let _ = tx.send(m);
-                end
-            }
-            None => {
-                log::line(&format!("helper: {line}"));
-                false
-            }
-        };
-        let m = match run_helper("update", direct, &mut on_line) {
-            Ok((true, _)) => return,
-            Ok((false, Some(126 | 127))) => UpMsg::Failed(UpFail::NoAuth),
-            Ok((false, s)) => UpMsg::Failed(UpFail::Helper(format!("the helper stopped (exit {s:?})"))),
-            Err(e) => UpMsg::Failed(UpFail::Helper(e)),
-        };
-        let _ = tx.send(m);
-    });
-    #[cfg(windows)]
-    let _ = tx.send(UpMsg::Failed(UpFail::Helper("the cable link needs a driver Windows doesn't have".into())));
-    #[cfg(target_os = "macos")]
-    std::thread::spawn(move || {
-        let mut on_line = |line: &str| match UpMsg::parse(line) {
-            Some(m) => {
-                let end = matches!(m, UpMsg::Done(_) | UpMsg::Failed(_));
-                let _ = tx.send(m);
-                end
-            }
-            None => {
-                log::line(&format!("helper: {line}"));
-                false
-            }
-        };
-        let m = match run_helper("update", true, &mut on_line) {
-            Ok((true, _)) => return,
-            Ok((false, s)) => UpMsg::Failed(UpFail::Helper(format!("the helper stopped (exit {s:?})"))),
-            Err(e) => UpMsg::Failed(UpFail::Helper(e)),
-        };
-        let _ = tx.send(m);
-    });
-    rx
-}
-
-/// `--helper update`: sends the built-in CGOS.g3a to the running CG100+ and waits for it to save.
-fn helper_update() -> i32 {
-    use std::io::Write;
-    let send = |m: UpMsg| {
-        let mut o = std::io::stdout().lock();
-        let _ = writeln!(o, "{}", m.line());
-        let _ = o.flush();
-    };
-    let data = match payload::get(link::NAME) {
-        Ok(d) => d,
-        Err(e) => {
-            send(UpMsg::Failed(UpFail::Helper(format!("this download is damaged: {e}"))));
-            return 1;
-        }
-    };
-    #[cfg(target_os = "linux")]
-    {
-        let mut pipe = match crate::usbfs::UsbLink::open() {
-            Ok(p) => p,
-            Err(e) => {
-                log::line(&format!("link: {e}"));
-                send(UpMsg::Failed(UpFail::NoLink));
-                return 1;
-            }
-        };
-        let r = link::put(&mut pipe, link::NAME, &data, &mut |e| send(UpMsg::Ev(e)));
-        send(match r {
-            Ok(s) => UpMsg::Done(s),
-            Err(f) => UpMsg::Failed(f),
-        });
-        0
-    }
-    #[cfg(windows)]
-    {
-        let _ = data;
-        send(UpMsg::Failed(UpFail::Helper("the cable link needs a driver Windows doesn't have".into())));
-        1
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let mut pipe = match crate::mac_link::MacLink::open() {
-            Ok(p) => p,
-            Err(e) => {
-                log::line(&format!("link: {e}"));
-                send(UpMsg::Failed(UpFail::NoLink));
-                return 1;
-            }
-        };
-        let r = link::put(&mut pipe, link::NAME, &data, &mut |e| send(UpMsg::Ev(e)));
-        send(match r {
-            Ok(s) => UpMsg::Done(s),
-            Err(f) => UpMsg::Failed(f),
-        });
-        0
-    }
-}
-
-/// `--helper JOB|rescue|update` (JOB: Job::arg, "jailbreak", "restore,seen=big,saved"): runs as root under pkexec, prints one Msg per line.
+/// `--helper JOB|rescue` (JOB: Job::arg, "jailbreak", "restore,seen=big,saved"): runs as root under pkexec, prints one Msg per line.
 pub fn helper_main(action: Option<&str>) -> i32 {
     use std::io::Write;
-    if action == Some("update") {
-        return helper_update();
-    }
     #[cfg(target_os = "linux")]
     if let Some(a) = action.and_then(|a| a.strip_prefix("storage-")) {
         return crate::storage::root_storage(a);
     }
     let out = std::io::stdout();
-    let mut send = |m: Msg| {
+    let send = |m: Msg| {
         let mut o = out.lock();
         let _ = writeln!(o, "{}", m.line());
         let _ = o.flush();
@@ -471,7 +400,19 @@ pub fn helper_main(action: Option<&str>) -> i32 {
         send(Msg::Failed(Why::Before, "helper: no action given".into()));
         return 2;
     };
-    flash_retrying(job, &mut send);
+    // The window's pipe holds 64 KiB. Should the window stop reading (Ctrl-Z in its terminal), a line per packet would
+    // fill it and stop the write; 400 lines never do.
+    let mut last = usize::MAX;
+    flash_retrying(job, &mut |m| {
+        if let Msg::Ev(Event::Progress(n, t)) = m {
+            let at = n * 400 / t.max(1);
+            if at == last {
+                return;
+            }
+            last = at;
+        }
+        send(m)
+    });
     0
 }
 
@@ -481,6 +422,10 @@ pub fn cli(stage: Stage, mut job: Job) -> i32 {
     job.known.saved = true;
     let action = job.action;
     log::start(&format!("{stage:?} {}", job.arg()));
+    let Some(_one) = hold::one() else {
+        println!("STOPPED: another Casio Unlocked is working on the calculator");
+        return 1;
+    };
     let mut tr = match open() {
         Ok(t) => t,
         Err(f) => {

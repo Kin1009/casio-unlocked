@@ -457,8 +457,11 @@ impl X11Client {
                 move |event, _, client| match event {
                     XDPEvent::WindowAppearance(appearance) => {
                         client.with_common(|common| common.appearance = appearance);
-                        for window in client.0.borrow_mut().windows.values_mut() {
-                            window.window.set_appearance(appearance);
+                        // Casio Unlocked patch: the callback runs app code, so the client isn't held meanwhile.
+                        let windows: Vec<_> =
+                            client.0.borrow().windows.values().map(|w| w.window.clone()).collect();
+                        for mut window in windows {
+                            window.set_appearance(appearance);
                         }
                     }
                     XDPEvent::CursorTheme(_) | XDPEvent::CursorSize(_) => {
@@ -763,12 +766,17 @@ impl X11Client {
                 let [atom, arg1, arg2, arg3, arg4] = event.data.as_data32();
                 let mut state = self.0.borrow_mut();
 
+                // Casio Unlocked patch: `state` must not be held here. Both callbacks run app code, and an
+                // on_window_closed that calls cx.quit() comes back in through with_common ("RefCell already
+                // borrowed" on every close from the title bar).
                 if atom == state.atoms.WM_DELETE_WINDOW {
+                    drop(state);
                     // window "x" button clicked by user
                     if window.should_close() {
                         // Rest of the close logic is handled in drop_window()
                         window.close();
                     }
+                    return Some(());
                 } else if atom == state.atoms._NET_WM_SYNC_REQUEST {
                     window.state.borrow_mut().last_sync_counter =
                         Some(x11rb::protocol::sync::Int64 {

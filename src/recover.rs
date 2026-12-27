@@ -2,8 +2,8 @@
 //! from OS Update mode. Blanks the storage, then writes CASIO's own OS: 02.00 or 02.20, whichever it runs.
 //!
 //! The checks, their order and the two ranges are those of the tool that did this on a real 875 on 22 Dec 2026
-//! (7.7 minutes, no retries), with 02.00. The 02.20 image has only run in an emulator. This file is that code moved into the installer; it has not been run on a
-//! calculator itself.
+//! (7.7 minutes, no retries), with 02.00. CASIO's 02.20 has only been put back this way in an emulator. This file is that code moved
+//! into the installer; it has not been run on a calculator itself.
 //!
 //! What gets written, in this order (proto::stage_write): 0x0C80000-0x1FFFFFF with FF, verified; then
 //! 0x0020000-0x0B5FFFF with CASIO's OS, verified. Nothing below 0x20000 is ever written: that's the start-up
@@ -16,18 +16,18 @@ use crate::proto::{self, CheckOpts, Event, Fail, ID_IN_BOOT, OS_START, R, Transp
 const SHA_200: &str = "c0429c0aabe0bbbfe921d8ed541d698d1cf45f0167d80968bcb42ef814d35dbe";
 const SHA_220: &str = "e64690abb4c232ab6cf9aa0350466df2a8371bfbdcc665464195dc4b117a6fbf";
 
-/// Which OS goes back. No version means the last write was cut off: then it's what payload::pick takes for an 875
+/// Which OS goes back. No version means the last write was cut off: then it's what payload::pick_silent_875 takes for an 875
 /// without an OS. The storage is blanked first, so nothing on the calculator has to match it.
 pub fn kit(ver: Option<&str>) -> Kit {
     match ver {
         Some(v) if v.starts_with("02.00.") => Kit::M875,
-        _ if cfg!(feature = "storage-875") => Kit::M875On220,
+        _ if cfg!(feature = "storage-875") => Kit::M875Os220,
         _ => Kit::M875,
     }
 }
 
 fn image(k: Kit) -> (&'static str, &'static str) {
-    if k == Kit::M875On220 { ("os-2.20-stock-875.bin", SHA_220) } else { ("os-2.00-stock-875.bin", SHA_200) }
+    if k == Kit::M875Os220 { ("os-2.20-stock-875.bin", SHA_220) } else { ("os-2.00-stock-875.bin", SHA_200) }
 }
 
 const FLASH: u32 = 0xA000_0000;

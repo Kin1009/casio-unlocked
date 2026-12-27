@@ -34,6 +34,10 @@ fi
 LST=$("$LIN" selftest)
 echo "$LST" | tail -1 | grep -q PASSED || { echo "$LST" | grep FAIL >&2; echo "Linux selftest FAILED" >&2; exit 1; }
 echo "selftest linux: $(echo "$LST" | grep -c ' ok ') checks PASSED"
+# Closing the window from its title bar (skipped, exit 77, where Xvfb and a window manager are missing).
+tools/test-x11-close.sh "$LIN" || [ $? = 77 ] || exit 1
+# Moved, minimised, light to dark, the file dialog, files dropped, text pasted (77 as above).
+tools/test-x11-use.py "$LIN" || [ $? = 77 ] || exit 1
 if command -v wine >/dev/null; then
     WST=$(WINEPREFIX=~/.cache/cu-wine WINEDEBUG=-all wine "$WIN" selftest 2>/dev/null | tr -d '\r')
     echo "$WST" | tail -1 | grep -q PASSED || { echo "$WST" | grep FAIL >&2; echo "Windows selftest (Wine) FAILED" >&2; exit 1; }

@@ -1,14 +1,18 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod apps;
+mod calclog;
+mod cgplus;
 mod cudb;
 mod device;
 mod files;
+mod fromcalc;
+mod hold;
 mod job;
 mod layout;
-mod link;
 mod log;
-mod lz;
+mod find;
+mod myfiles;
 mod payload;
 mod proto;
 mod recover;
@@ -19,8 +23,6 @@ mod sg;
 mod spt;
 #[cfg(target_os = "macos")]
 mod mac;
-#[cfg(target_os = "macos")]
-mod mac_link;
 mod storage;
 mod ui;
 mod update;
@@ -33,8 +35,16 @@ casio-unlocked selftest [--capture FILE] [--dump DIR]
 casio-unlocked version    prints its version (the self-update runs it on a new build)
 casio-unlocked latest FILE
                           reads a latest.json as the self-update does: this platform's entry
+casio-unlocked cgplus LIST
+                          reads a CG100+ list (cgplus.json) as the window does: its files, sizes and SHA-256
 casio-unlocked cudb DIR FILE...
-                          My files: converts notes, sheets, tables, pictures and PDFs into DIR/CUDB/ as the Apps step does
+                          My files for CG100+ 1.0.0 to 1.0.2: converts notes, sheets, tables, pictures and PDFs into DIR/CUDB/
+casio-unlocked myfiles DIR FILE...
+                          My files as Add files does: into DIR/My files/ as they are (PDFs and big pictures
+                          converted), or DIR/CUDB/ when DIR/CGOS.g3a is a CG100+ from before 1.0.3
+casio-unlocked fromcalc DRIVE FOLDER
+                          tables back from the calculator, as the window does when it reads the drive: the new and
+                          changed CSVs of DRIVE (a stand-in for the calculator's drive) into FOLDER
 casio-unlocked drivetest  Linux: finds, mounts, re-reads and ejects the calculator's drive (USB Flash), writes nothing
 casio-unlocked info       live, read-only: handshake and OS version, then ends the session
 casio-unlocked dryrun [restore|storage|recover-875]
@@ -88,7 +98,14 @@ fn main() {
             }
         },
         Some("selftest") => selftest::run(opt("--capture"), opt("--dump")),
+        Some("cgplus") => cgplus::cli(&args[1..]),
+        #[cfg(windows)]
+        Some("discord") => ui::discord(),
         Some("cudb") => cudb::cli(&args[1..]),
+        Some("myfiles") => myfiles::cli(&args[1..]),
+        Some("fromcalc") => fromcalc::cli(&args[1..]),
+        #[cfg(feature = "fake-drive")]
+        Some("calclog") => calclog::cli(&args[1..]),
         #[cfg(target_os = "linux")]
         Some("drivetest") => storage::drivetest(),
         Some("--helper") => {

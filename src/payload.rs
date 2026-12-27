@@ -14,8 +14,6 @@ const FILES: &[(&str, &[u8])] = &[
     zst!("os-pair.bin"),
     zst!("menu-876.bin"),
     zst!("menu-875.bin"),
-    zst!("CGOS.g3a"),
-    zst!("CGOS-giac.g3a"),
     zst!("CGDoom.g3a"),
     zst!("DOOM1.WAD"),
     zst!("BadApple.g3a"),
@@ -32,16 +30,20 @@ const FILES: &[(&str, &[u8])] = &[
     zst!("ProtoMin.g3a"),
     zst!("os-2.20-stock-876.bin.patch"),
     zst!("os-2.00-stock-875.bin.patch"),
+    zst!("os-2.20-cu-875.bin.patch"),
     zst!("os-2.20-cu-876-storage.bin.patch"),
     #[cfg(feature = "storage-875")]
     zst!("os-2.00-cu-875-storage.bin.patch"),
     #[cfg(feature = "storage-875")]
-    zst!("os-2.20-stock-875.bin.patch"),
-    #[cfg(feature = "storage-875")]
-    zst!("os-2.20-cu-875.bin.patch"),
-    #[cfg(feature = "storage-875")]
     zst!("os-2.20-cu-875-storage.bin.patch"),
 ];
+
+/// CG100+'s own files, whichever payload/ holds (build.rs).
+const CGPLUS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/cgplus_files.rs"));
+
+fn files() -> impl Iterator<Item = &'static (&'static str, &'static [u8])> {
+    FILES.iter().chain(CGPLUS)
+}
 
 /// Files cut out of a built-in file: (name, container, offset). Length comes from SIZES. Both OS images
 /// share one stream because they share most of their bytes (tools/pack-payload.sh).
@@ -56,6 +58,10 @@ const SLICES: &[(&str, &str, usize)] = &[
 const DERIVED: &[(&str, &str, &str)] = &[
     ("os-2.20-stock-876.bin", "os-2.20-cu-876.bin", "os-2.20-stock-876.bin.patch"),
     ("os-2.00-stock-875.bin", "os-2.00-cu-875.bin", "os-2.00-stock-875.bin.patch"),
+    // FL74: the 02.20 images for a model 875 are the 876's with the model ID at 0xB5FE80 set to 875. CASIO's checksum
+    // doesn't cover it, and the calc's own ID is copied over it before any write.
+    ("os-2.20-cu-875.bin", "os-2.20-cu-876.bin", "os-2.20-cu-875.bin.patch"),
+    ("os-2.20-stock-875.bin", "os-2.20-cu-875.bin", "os-2.20-stock-876.bin.patch"),
     // The storage unlock: the jailbreak image with tools/make-storage-patch.py run on it (142 blocks, 119
     // of them files, and all 142 erased by the OS's Initialize All). tools/prove-storage.py compares it with the
     // image tested on a calculator; that one still erased 61, and the fix hasn't been run on one.
@@ -64,12 +70,8 @@ const DERIVED: &[(&str, &str, &str)] = &[
     // one calculator; with it, only in an emulator.
     #[cfg(feature = "storage-875")]
     ("os-2.00-cu-875-storage.bin", "os-2.00-cu-875.bin", "os-2.00-cu-875-storage.bin.patch"),
-    // The 875 on 02.20: CASIO's 02.20 is the same for both models except the model marker at 0xB5FE80 (compared
-    // with a dump of a real 875 on 02.20), so these are the 876's images with that marker.
-    #[cfg(feature = "storage-875")]
-    ("os-2.20-stock-875.bin", "os-2.20-cu-876.bin", "os-2.20-stock-875.bin.patch"),
-    #[cfg(feature = "storage-875")]
-    ("os-2.20-cu-875.bin", "os-2.20-cu-876.bin", "os-2.20-cu-875.bin.patch"),
+    // The 875 on 02.20: the 876's storage image with the ID of an 875. FL74's 875 doesn't have it; it runs on another
+    // real 875 since 27 Dec 2026.
     #[cfg(feature = "storage-875")]
     ("os-2.20-cu-875-storage.bin", "os-2.20-cu-876.bin", "os-2.20-cu-875-storage.bin.patch"),
 ];
@@ -78,28 +80,17 @@ const SUMS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/payload/SH
 /// Unpacked size of each built-in file, so the Apps step can add up a selection without unpacking it.
 const SIZES: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/payload/SIZES"));
 
-/// Which CG100+ build is inside: "<cg100-addins main commit> <YYYY-MM-DD>" (tools/pack-payload.sh, from
-/// ref/apps/BUILD, which ~/dev/cg100/refresh-installer.sh writes).
-const CGOS_INFO: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/payload/CGOS.info"));
-
-/// "1 Dec 2026, build 78f4dc8" for the screens.
-pub fn cgos_build() -> String {
-    let mut it = CGOS_INFO.split_whitespace();
-    let (hash, date) = (it.next().unwrap_or("?"), it.next().unwrap_or(""));
-    let d: Vec<&str> = date.split('-').collect();
-    const MON: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    match (d.first(), d.get(1).and_then(|m| m.parse::<usize>().ok()), d.get(2).and_then(|x| x.parse::<u32>().ok())) {
-        (Some(y), Some(m @ 1..=12), Some(day)) => format!("{day} {} {y}, build {hash}", MON[m - 1]),
-        _ => format!("build {hash}"),
-    }
-}
-
 /// Unpacked size in bytes. The selftest checks it against the unpacked file.
 pub fn size(name: &str) -> u64 {
     SIZES
         .lines()
         .find_map(|l| l.split_once("  ").filter(|(_, n)| *n == name).and_then(|(s, _)| s.parse().ok()))
         .unwrap_or(0)
+}
+
+/// The built-in file with this SHA-256, if there is one.
+pub fn by_sha(sha: &str) -> Option<&'static str> {
+    SUMS.lines().filter_map(|l| l.split_once("  ")).find(|(h, n)| *h == sha && files().any(|(f, _)| f == n)).map(|(_, n)| n)
 }
 
 pub fn sha256_hex(d: &[u8]) -> String {
@@ -118,8 +109,7 @@ pub fn get(name: &str) -> anyhow::Result<Vec<u8>> {
         anyhow::ensure!(size(name) > 0 && end <= all.len(), "{name} is out of range in {from}");
         all[*off..end].to_vec()
     } else {
-        let (_, z) = FILES
-            .iter()
+        let (_, z) = files()
             .find(|(n, _)| *n == name)
             .ok_or_else(|| anyhow::anyhow!("{name} is not in this build"))?;
         let mut out = Vec::new();
@@ -200,16 +190,39 @@ pub enum Kit {
     M876,
     /// Old display on 02.00.0202 / 02.00.2202. Patched stock 02.00 + the same clean menu.
     M875,
-    /// Old display on 02.20 (only in storage-875 builds). Same OS code as the 876's, with the 875's marker.
-    M875On220,
+    /// Old display on 02.10 or 02.20, where CASIO's own update took it: CASIO's 02.20, one image for every model (the
+    /// 876's with the ID of an 875), + the same hook and menu. It never goes back to 02.00. FL74 ran it on their 875:
+    /// jailbreak, menu, CG100+, DOOM, Restore, jailbreak again (0.5.12 and 0.5.14, 8 and 10 Dec 2026).
+    M875Os220,
 }
 
 impl Kit {
+    pub const ALL: [Kit; 3] = [Kit::M876, Kit::M875, Kit::M875Os220];
+    /// Which kit an image name (Event::Image) belongs to.
+    pub fn from_image(name: &str) -> Option<Kit> {
+        Kit::ALL.into_iter().find(|k| k.image() == name || k.stock_image() == Some(name) || k.storage_image() == Some(name))
+    }
+    /// For the helper's "done" line: model() alone can't tell the two 875 kits apart.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Kit::M876 => "876",
+            Kit::M875 => "875",
+            Kit::M875Os220 => "875-02.20",
+        }
+    }
+    /// Anything unknown is an 876, as before there were two kits for the 875.
+    pub fn from_tag(s: &str) -> Kit {
+        Kit::ALL.into_iter().find(|k| k.tag() == s).unwrap_or(Kit::M876)
+    }
+    /// The older screen: CG100+ is experimental there, and the storage stays 4.7 MB.
+    pub fn is_875(self) -> bool {
+        self != Kit::M876
+    }
     pub fn image(self) -> &'static str {
         match self {
             Kit::M876 => "os-2.20-cu-876.bin",
             Kit::M875 => "os-2.00-cu-875.bin",
-            Kit::M875On220 => "os-2.20-cu-875.bin",
+            Kit::M875Os220 => "os-2.20-cu-875.bin",
         }
     }
     /// CASIO's unmodified OS for this model, if one is proven byte for byte (tools/prove-stock.sh).
@@ -218,16 +231,17 @@ impl Kit {
         match self {
             Kit::M876 => Some("os-2.20-stock-876.bin"),
             Kit::M875 => Some("os-2.00-stock-875.bin"),
-            Kit::M875On220 => Some("os-2.20-stock-875.bin"),
+            // CASIO's own 02.20 as its updater carries it, stamped 875 (size and CRC-32 compared, 8 Dec 2026, FL74).
+            Kit::M875Os220 => Some("os-2.20-stock-875.bin"),
         }
     }
-    /// The jailbreak OS with 15 MB of storage. The 875's is only in builds with the storage-875 feature, until
-    /// it has been run on a real 875.
+    /// The jailbreak OS with 15 MB of storage. The 875's are only in builds with the storage-875 feature: the one for
+    /// 02.20 runs on a real 875 (27 Dec 2026), the one for 02.00 with the erase fix only in an emulator.
     pub fn storage_image(self) -> Option<&'static str> {
         match self {
             Kit::M876 => Some("os-2.20-cu-876-storage.bin"),
             Kit::M875 => cfg!(feature = "storage-875").then_some("os-2.00-cu-875-storage.bin"),
-            Kit::M875On220 => cfg!(feature = "storage-875").then_some("os-2.20-cu-875-storage.bin"),
+            Kit::M875Os220 => cfg!(feature = "storage-875").then_some("os-2.20-cu-875-storage.bin"),
         }
     }
     pub fn image_for(self, a: Action) -> Result<&'static str, String> {
@@ -237,60 +251,33 @@ impl Kit {
                 format!("There's no proven stock OS for model {} in this app yet, so it can't restore it. Nothing was written.", self.model())
             }),
             Action::Recover875 if self == Kit::M875 => Ok("os-2.00-stock-875.bin"),
-            Action::Recover875 if self == Kit::M875On220 => Ok("os-2.20-stock-875.bin"),
+            Action::Recover875 if self == Kit::M875Os220 => Ok("os-2.20-stock-875.bin"),
             Action::Recover875 => Err("Erase and restore is only for model 875. Nothing was written.".into()),
         }
     }
     pub fn model(self) -> &'static str {
         match self {
             Kit::M876 => "876",
-            Kit::M875 | Kit::M875On220 => "875",
+            Kit::M875 | Kit::M875Os220 => "875",
         }
     }
     pub fn menu_bin(self) -> &'static str {
         match self {
             Kit::M876 => "menu-876.bin",
-            Kit::M875 | Kit::M875On220 => "menu-875.bin",
+            Kit::M875 | Kit::M875Os220 => "menu-875.bin",
         }
     }
     pub fn os_label(self) -> &'static str {
         match self {
-            Kit::M876 => "02.20",
+            Kit::M876 | Kit::M875Os220 => "02.20",
             Kit::M875 => "02.00",
-            Kit::M875On220 => "02.20",
         }
-    }
-    /// Which kit an image of ours belongs to, by its name.
-    pub fn from_image(name: &str) -> Kit {
-        match (name.contains("875"), name.contains("2.20")) {
-            (true, true) => Kit::M875On220,
-            (true, false) => Kit::M875,
-            _ => Kit::M876,
-        }
-    }
-    /// For the root helper's text lines.
-    pub fn tag(self) -> &'static str {
-        if self == Kit::M875On220 { "875-220" } else { self.model() }
-    }
-    pub fn from_tag(s: &str) -> Kit {
-        match s {
-            "875-220" => Kit::M875On220,
-            "875" => Kit::M875,
-            _ => Kit::M876,
-        }
-    }
-    /// Both kits carry the clean menu. An 875 is offered CG100+ only: the other apps haven't run on one.
-    pub fn has_app(self, a: &App) -> bool {
-        self == Kit::M876 || a.key == "cg100plus"
     }
 }
 
-/// The only place the model/version rule lives, for Jailbreak and Restore alike. `no_os` means the
-/// flasher read the calc's ID but there was no OS to report a version (a cut-off write or a left-running
-/// flasher). With the 875 storage image built in, that is enough to accept an 875: the layout probe
-/// has already checked its files, and the image is checked again before any write. Err = why not, and
+/// The only place the model/version rule lives, for Jailbreak and Restore alike. Err = why not, and
 /// what to post in the server's bugs channel.
-pub fn pick(model: &[u8], ver: Option<&str>, no_os: bool) -> Result<Kit, String> {
+pub fn pick(model: &[u8], ver: Option<&str>) -> Result<Kit, String> {
     let ask = |what: String| {
         format!(
             "{what} Nothing was written. Post \"Model {}, {}\" in the server's bugs channel, with your bootcode date if you know it.",
@@ -302,16 +289,29 @@ pub fn pick(model: &[u8], ver: Option<&str>, no_os: bool) -> Result<Kit, String>
         b"876" => Ok(Kit::M876),
         b"875" => match ver {
             Some(v) if v.starts_with("02.00.0202") || v.starts_with("02.00.2202") => Ok(Kit::M875),
-            Some(v) if v.starts_with("02.20.") && cfg!(feature = "storage-875") => Ok(Kit::M875On220),
-            // 02.10 on 875: a 02.10 image has never run on an 875 (CG100-KNOWLEDGE 23), so no.
-            Some(v) => Err(ask(format!("Model 875 on {v} isn't supported yet. Only 02.00.0202, 02.00.2202 and 02.20 are."))),
-            // A cut-off write leaves nothing that says which OS it was. The 875's start-up code is the same for
-            // both and takes either, so it goes to the newer one.
-            None if no_os && cfg!(feature = "storage-875") => Ok(Kit::M875On220),
+            // CASIO's updater takes an 875 on 02.10 to this same 02.20. A 02.10 image has never run on one: none is written.
+            Some(v) if ["02.10.0202", "02.10.2202", "02.20.0202", "02.20.2202"].iter().any(|x| v.starts_with(x)) => Ok(Kit::M875Os220),
+            Some(v) => Err(ask(format!("Model 875 on {v} isn't supported yet. Casio's own 02.00, 02.10 and 02.20 are."))),
             None => Err(ask("Model 875 didn't report its OS version, so it can't be checked.".into())),
         },
         b"877" => Err(ask("Model 877 isn't supported yet.".into())),
         m => Err(ask(format!("Unknown model {}.", crate::proto::show(m)))),
+    }
+}
+
+/// A model 875 that reports no OS version: its write was cut off, or an earlier try left the flasher running (which
+/// skips device info). `pick` alone would refuse it for good, and a cut-off 875 could never get an OS again. What the
+/// flasher finds in its flash decides instead: no OS that starts, or CASIO's 02.00.0000 (what 02.00.0202 and
+/// 02.00.2202 have there; the 02.00.0212 and 02.10 have other text), or its 02.20.0000. Anything else is still refused.
+/// With no OS at all, builds with the 875's 15 MB storage write 02.20: the only one of their two storage images that has
+/// run on a real 875.
+pub fn pick_silent_875(no_os: bool, is_0200: bool, is_0220: bool) -> Result<Kit, String> {
+    if is_0220 || (no_os && cfg!(feature = "storage-875")) {
+        Ok(Kit::M875Os220)
+    } else if no_os || is_0200 {
+        Ok(Kit::M875)
+    } else {
+        pick(b"875", None)
     }
 }
 
@@ -328,17 +328,8 @@ pub struct App {
     pub beta: bool,
 }
 
-/// CG100+ first: it is the main app and the only one ticked by default.
+/// Games and other apps. CG100+ isn't one of them: it has its own section (src/cgplus.rs).
 pub const APPS: &[App] = &[
-    App {
-        key: "cg100plus",
-        label: "CG100+",
-        desc: "Calculate, Equation, Graph and more, with exact answers.",
-        credit: "Casio Unlocked. With 15 MB storage: giac by Bernard Parisse, GPL-3.0.",
-        page: "https://github.com/PointOfPressure/cg100-plus",
-        files: &["CGOS.g3a"],
-        beta: false,
-    },
     App {
         key: "doom",
         label: "DOOM",
@@ -449,13 +440,18 @@ const OLD_MENUS: &[&str] = &[
     "0e2c7cd6799268d77c362efe907b755739fb324d6f8d88ccd8bd9f78f62e5b00", // the early 02.20 menu
 ];
 
-/// SHA-256 of the loaders earlier releases of this app installed (0.5.11-0.5.12, 0.5.13-0.5.17) and Criftal's
-/// flash3 test loader. Add apps replaces these with this build's (it has flash mode, which the CG100+ with giac
-/// needs, and the power-on start). Any other mpm.bin is left alone.
+/// SHA-256 of the loaders earlier versions of this app installed, and Criftal's flash3 test loader. This build's takes
+/// their place (after the OS write, when the list's "os" names them: packaging/cgplus/os.json, which has the same ones).
+/// Any other mpm.bin is left alone.
 const OUR_OLD_LOADERS: &[&str] = &[
     "dc13e34999eacf2bb8788b1c164c3357661acf596816260be86085db4a9202ef", // 0.5.11, 0.5.12
     "b671a5c13c34298d80459aac68fc920579cca2016138a160a8550fc8eed72612", // 0.5.13 to 0.5.17
+    "8abb9382580594a273cd1152d5868e91f1a2acc740c70b71e266cd23f61892fa", // 15 Dec test build
     "5905bab3b6c497e789fc92450b20009af784fb83d749476c5620d49468bb9f83", // 1.0.0 dev (v1hooks loader, 17 Dec)
+    "69905fcbb1a09819a84f5ebbd3d4ea04bb4de6ac0e6e411c503f71a7217ac1d2", // 1.0.0 dev (18 Dec)
+    // (builds with the 875's 15 MB images still install this one)
+    #[cfg(not(feature = "storage-875"))]
+    "13fb9c9deb234d1ba63077114c02e214409af98d34bb59924f45b69125c1ff94", // 1.0.0, 1.0.1, 1.0.2
     "de56ad22cf31702c11e5d971d3391e1e2ad309fd5f0319988624fe3ecbff9aab", // flash3 test (Criftal, 16 Dec)
 ];
 

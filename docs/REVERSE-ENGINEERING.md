@@ -71,3 +71,6 @@ A mock-selftest proves packet and file-check logic; it is not a substitute for h
 the flasher handoff, the calculator rebooted and re-enumerated, and the jailbreak+storage operation completed
 successfully. The post-flash FAT volume size was not independently recorded in this session, so the 15 MB
 875 expansion still needs that separate measurement before being called hardware-verified.
+
+On 27 Dec 2026 the 15 MB storage with CASIO's 02.20 was installed on a real 875 from the macOS build, and its owner
+confirmed it. 02.00 with 15 MB, the refusal in Exam Mode, and Erase and restore with 02.20 have not been run on one.

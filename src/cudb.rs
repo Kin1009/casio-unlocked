@@ -17,12 +17,12 @@ pub const MAX_ENTRIES: usize = 200;
 const INDEX_MAX: usize = 32 << 10;
 const TITLE_MAX: usize = 40;
 /// What the calculator shows of a note or sheet, and of a table. More is copied, with a note in the app.
-const NOTE_SHOWN: usize = 64 << 10;
-const CSV_SHOWN: usize = 256 << 10;
+pub(crate) const NOTE_SHOWN: usize = 64 << 10;
+pub(crate) const CSV_SHOWN: usize = 256 << 10;
 /// Text files bigger than this aren't notes: refused.
-const TEXT_MAX: u64 = 1 << 20;
+pub(crate) const TEXT_MAX: u64 = 1 << 20;
 /// Pictures and PDFs bigger than this on the computer are refused before they're opened.
-const SOURCE_MAX: u64 = 64 << 20;
+pub(crate) const SOURCE_MAX: u64 = 64 << 20;
 const PAGE_W: u32 = 2048;
 const PAGE_H: u32 = 4096;
 const PAGES: usize = 999;
@@ -78,6 +78,9 @@ pub struct Item {
     pub pages: usize,
     /// Something worth knowing, e.g. "the calculator shows the first 64 KB".
     pub note: Option<String>,
+    /// 1.0.3: the file's name in the calculator's "My files" folder (src/myfiles.rs), as it is copied there.
+    /// Empty: a CUDB item, named by `plan` and listed through INDEX.TXT.
+    pub name: String,
 }
 
 /// The kind a file name says, before reading it. None: not a file My files takes.
@@ -87,14 +90,14 @@ pub fn kind_of(path: &Path) -> Option<Kind> {
         "txt" => Kind::Note,
         "md" | "markdown" => Kind::Note, // a sheet if it has maths in it (convert decides)
         "csv" => Kind::Table,
-        "png" | "jpg" | "jpeg" => Kind::Image,
+        "png" | "jpg" | "jpeg" | "jpe" | "bmp" | "gif" | "webp" | "tif" | "tiff" | "heic" | "heif" => Kind::Image,
         "pdf" => Kind::Pdf,
         _ => return None,
     })
 }
 
 /// What the app says a file can be, for the drop area.
-pub const TAKES: &str = "notes (.txt, .md), formula sheets (.md), tables (.csv), pictures (.png, .jpg) and PDFs";
+pub const TAKES: &str = "notes (.txt, .md), formula sheets (.md), tables (.csv), pictures (.png, .jpg, .bmp) and PDFs";
 
 /// Converts one file. Runs the work on its own thread with panics caught, so no file can take the app down.
 /// \`progress\`: (pages done, pages) for PDFs.
@@ -152,14 +155,14 @@ fn convert_here(path: &Path, mut progress: impl FnMut(usize, usize)) -> Result<I
             (Kind::Pdf, ".CUI", cui(&pages)?, n, note)
         }
     };
-    Ok(Item { src: path.to_path_buf(), kind, title, ext, data, pages, note })
+    Ok(Item { src: path.to_path_buf(), kind, title, ext, data, pages, note, name: String::new() })
 }
 
-fn anyhow_free(ok: bool, why: &str) -> Result<(), String> {
+pub(crate) fn anyhow_free(ok: bool, why: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err(why.to_string()) }
 }
 
-fn mb10(n: u64) -> String {
+pub(crate) fn mb10(n: u64) -> String {
     format!("{:.1}", n as f64 / 1_000_000.0)
 }
 
@@ -204,7 +207,7 @@ pub fn has_maths(text: &str) -> bool {
 }
 
 /// A table needs a first row of headings; quoted fields may not run over a line end (version 1).
-fn check_csv(text: &str) -> Result<(), String> {
+pub(crate) fn check_csv(text: &str) -> Result<(), String> {
     let first = text.trim_start_matches('\u{feff}').lines().find(|l| !l.trim().is_empty()).ok_or("the table is empty")?;
     let _ = first;
     for (i, l) in text.lines().enumerate() {
@@ -355,21 +358,38 @@ pub fn decode_page(file: &[u8], page: usize) -> Result<(u32, u32, Vec<u8>), Stri
     Ok((w as u32, h as u32, rgb))
 }
 
-/// PNG or JPEG, with limits so a hostile file can't eat the computer's memory. Transparency goes on white.
-fn decode_picture(raw: &[u8]) -> Result<image::RgbImage, String> {
-    let mut r = image::ImageReader::new(std::io::Cursor::new(raw)).with_guessed_format().map_err(|e| e.to_string())?;
-    if !matches!(r.format(), Some(image::ImageFormat::Png | image::ImageFormat::Jpeg)) {
-        return Err("it isn't a PNG or JPEG picture".into());
+/// The pictures this app opens (PNG, JPEG, BMP, GIF, WebP, TIFF), by their bytes, not their name.
+pub(crate) fn picture_format(raw: &[u8]) -> Result<image::ImageFormat, String> {
+    use image::ImageFormat as F;
+    let r = image::ImageReader::new(std::io::Cursor::new(raw)).with_guessed_format().map_err(|e| e.to_string())?;
+    match r.format() {
+        Some(f @ (F::Png | F::Jpeg | F::Bmp | F::Gif | F::WebP | F::Tiff)) => Ok(f),
+        _ if raw.get(4..12).is_some_and(|b| &b[..4] == b"ftyp" && (b[4..].starts_with(b"hei") || b[4..].starts_with(b"mif1") || b[4..].starts_with(b"heix"))) => {
+            Err("it's a HEIC photo, which this app can't read: save it as a JPEG first".into())
+        }
+        _ => Err("it isn't a picture this app can read (PNG, JPEG, BMP, GIF, WebP or TIFF)".into()),
     }
+}
+
+/// A picture, with limits so a hostile file can't eat the computer's memory, stood up as its EXIF orientation
+/// says (a phone's portrait photo). Transparency goes on white.
+pub(crate) fn decode_picture(raw: &[u8]) -> Result<image::RgbImage, String> {
+    use image::ImageDecoder;
+    picture_format(raw)?;
+    let mut r = image::ImageReader::new(std::io::Cursor::new(raw)).with_guessed_format().map_err(|e| e.to_string())?;
     let mut lim = image::Limits::default();
     lim.max_image_width = Some(16384);
     lim.max_image_height = Some(16384);
     lim.max_alloc = Some(512 << 20);
     r.limits(lim);
-    let img = r.decode().map_err(|e| match e {
+    let why = |e: image::ImageError| match e {
         image::ImageError::Limits(_) => "the picture is too big to open (16384 x 16384 at most)".to_string(),
         _ => "the picture couldn't be read: it may be damaged".to_string(),
-    })?;
+    };
+    let mut dec = r.into_decoder().map_err(why)?;
+    let turn = dec.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(dec).map_err(why)?;
+    img.apply_orientation(turn);
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
     let mut out = image::RgbImage::new(w, h);
@@ -382,7 +402,7 @@ fn decode_picture(raw: &[u8]) -> Result<image::RgbImage, String> {
 }
 
 /// Fitted into 1152 x 648 (never made bigger), then smaller still if a page would be over 1 MB.
-fn picture_page(img: image::RgbImage) -> Result<Vec<u8>, String> {
+pub(crate) fn picture_page(img: image::RgbImage) -> Result<Vec<u8>, String> {
     let (w0, h0) = img.dimensions();
     let mut s = (PIC_BOX.0 as f64 / w0 as f64).min(PIC_BOX.1 as f64 / h0 as f64).min(1.0);
     loop {
@@ -397,7 +417,7 @@ fn picture_page(img: image::RgbImage) -> Result<Vec<u8>, String> {
 }
 
 /// Every page of a PDF, drawn in pure Rust (hayro) on white. (pages, cut at 999)
-fn pdf_pages(raw: Vec<u8>, progress: &mut dyn FnMut(usize, usize)) -> Result<(Vec<Vec<u8>>, bool), String> {
+pub(crate) fn pdf_pages(raw: Vec<u8>, progress: &mut dyn FnMut(usize, usize)) -> Result<(Vec<Vec<u8>>, bool), String> {
     use hayro::hayro_interpret::InterpreterSettings;
     use hayro::hayro_syntax::Pdf;
     use hayro::vello_cpu::color::palette::css::WHITE;

@@ -185,6 +185,8 @@ impl LineWrapper {
         // e.g. `a-b`, `var_name`, `I'm`, '@mention`, `#hashtag`, `100%`, `3.1415`,
         // `2^3`, `a~b`, `a=1`, `Self::new`, etc.
         matches!(c, '-' | '_' | '.' | '\'' | '$' | '%' | '@' | '#' | '^' | '~' | ',' | '=' | ':') ||
+        // Casio Unlocked patch: no line starts with these (`CG100+`, `finish;`, `(error 5)`, `HOME!`).
+        matches!(c, '+' | ';' | ')' | '!' | '?' | '"') ||
         // `⋯` character is special used in Zed, to keep this at the end of the line.
         matches!(c, '⋯')
     }
