@@ -16,7 +16,8 @@ x64 and Linux x86_64), with a [GPUI](https://www.gpui.rs) window. It does this:
   (`cgplus.json`: version, what's new, each file's size and SHA-256) from CG100+'s latest release and fetches only the
   files it doesn't have. Without internet it uses the CG100+ inside the app.
 - **Choose parts**: which parts of CG100+ are on the calculator.
-- **Games and apps**: copies them to a calculator that has the menu, without writing the OS.
+- **Games and apps**: copies them to a calculator that has the menu, without writing the OS. eActivity goes on with its
+  part file `CGEACT.CGP`; an update of CG100+ leaves that file alone.
 - **Storage size**, **Restore stock OS** (CASIO's unmodified OS; files on the calculator stay) and **Rescue**.
 - **Add files**: puts notes (.txt, .md), formula sheets (.md), tables (.csv), pictures (.png, .jpg, .bmp) and PDFs
   in CG100+'s Database > My files (USB Flash mode; also from the Apps step). CG100+ 1.0.3 reads its "My files" folder

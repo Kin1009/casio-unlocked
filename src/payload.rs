@@ -28,6 +28,8 @@ const FILES: &[(&str, &[u8])] = &[
     zst!("MOMENTO.g3a"),
     zst!("DCGE.g3a"),
     zst!("ProtoMin.g3a"),
+    zst!("EACT.g3a"),
+    zst!("CGEACT.CGP"),
     zst!("os-2.20-stock-876.bin.patch"),
     zst!("os-2.00-stock-875.bin.patch"),
     zst!("os-2.20-cu-875.bin.patch"),
@@ -407,6 +409,16 @@ pub const APPS: &[App] = &[
         credit: "ProtoMine: KikooDX. CG100 port: Casio Unlocked.",
         page: "",
         files: &["ProtoMin.g3a"],
+        beta: true,
+    },
+    // The part first: a copy that is cut off leaves no eActivity without it.
+    App {
+        key: "eactivity",
+        label: "eActivity",
+        desc: "Pages with text, sums, pictures and live graphs. Uses CG100+'s settings.",
+        credit: "eActivity: Kin1009, built on CG100+ by Casio Unlocked.",
+        page: "",
+        files: &["CGEACT.CGP", "EACT.g3a"],
         beta: true,
     },
 ];

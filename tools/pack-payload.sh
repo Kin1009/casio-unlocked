@@ -25,8 +25,8 @@ if [ "${1:-}" = cgplus ]; then
     B=${2:?a build folder}; shift 2
     tools/cgplus-list.py embed "$B" "$@"    # checks every file against parts.json
     mkdir -p "$R/apps"
-    rm -f payload/CGOS*.g3a.zst payload/CG*.CGP.zst
-    sed -i -E '/  (CGOS.*\.g3a|CG.*\.CGP)$/d' payload/SHA256SUMS payload/SIZES
+    find payload -name 'CGOS*.g3a.zst' -delete -o -name 'CG*.CGP.zst' ! -name CGEACT.CGP.zst -delete   # (CGEACT.CGP: eActivity's)
+    sed -i -E '/  CGEACT\.CGP$/!{/  (CGOS.*\.g3a|CG.*\.CGP)$/d}' payload/SHA256SUMS payload/SIZES
     for f in $(tools/cgplus-list.py from); do
         cp "$B/$f" "$R/apps/$f"
         pack "apps/$f" "$f"
@@ -87,6 +87,10 @@ pack apps/pips/Pips.g3a                Pips.g3a
 # Beta ports from ~/dev/cg100-ports (ref/apps/beta/SOURCES has each one's commit and SHA-256).
 for f in Duet.g3a Maverick.g3a MOMENTO.g3a DCGE.g3a; do pack apps/beta/$f $f; done
 pack apps/beta/ProtoMine.g3a ProtoMin.g3a  # 8.3 name on the drive
+# eActivity (cg100-plus, ./build.sh eactivity): the add-in and its part, of one build and of the same source as CG100+.
+for f in EACT.g3a CGEACT.CGP; do pack apps/eactivity/$f $f; done
+[ "$(grep -ao 'CGSET:[0-9a-f]\{8\}' "$R/apps/eactivity/EACT.g3a")" = "CGSET:$(head -c 24 "$R/apps/eactivity/CGEACT.CGP" | tail -c 8)" ] \
+    || { echo "EACT.g3a and CGEACT.CGP aren't of one build" >&2; exit 1; }
 # Stock OS for Restore: CASIO's image with the model ID set, stored as the bytes that undo our hook.
 # tools/prove-stock.sh shows both stock files equal what CASIO's own updaters write.
 patch() { # jailbreak-image stock-image name
