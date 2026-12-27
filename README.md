@@ -10,7 +10,7 @@ x64 and Linux x86_64), with a [GPUI](https://www.gpui.rs) window. It does this:
 
 - **Get CG100+**: the first screen follows from what is plugged in (USB Flash mode), with one button. A calculator with
   nothing on it gets CASIO's OS with the add-in menu hook over CASIO's own OS Update protocol, 15 MB of storage instead
-  of 4.7 MB (model 876 on 02.20; its files are copied to the computer first and put back after), and CG100+. Open the
+  of 4.7 MB (on 02.20; its files are copied to the computer first and put back after), and CG100+. Open the
   menu on the calculator with HOME, then TOOLS.
 - **Update, add, repair CG100+**: in USB Flash mode, without writing the OS. The app reads a small list
   (`cgplus.json`: version, what's new, each file's size and SHA-256) from CG100+'s latest release and fetches only the
@@ -28,8 +28,9 @@ If a flash stops before anything is written (on Windows usually error 55, a calc
 the app waits and tries again by itself, up to 3 more times. It never retries once the write has started.
 
 **Supported:** model 876 on any OS version. Model 875 (the older screen) on CASIO's OS 02.00, 02.10 or 02.20 is
-**experimental**: CG100+ runs on it, but expect bugs, and its storage stays 4.7 MB. Other models and versions are refused
-before anything is written.
+**experimental**: CG100+ runs on it, but expect bugs. On 02.20 it gets 15 MB of storage, as an 876 does: installed on one
+real 875 on 27 December 2026. On 02.10 it gets 02.20 first and can have the 15 MB after that. On 02.00 the storage stays
+4.7 MB. Other models and versions are refused before anything is written.
 
 ## Questions
 

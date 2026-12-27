@@ -59,8 +59,11 @@ const DERIVED: &[(&str, &str, &str)] = &[
     ("os-2.20-cu-875.bin", "os-2.20-cu-876.bin", "os-2.20-cu-875.bin.patch"),
     ("os-2.20-stock-875.bin", "os-2.20-cu-875.bin", "os-2.20-stock-876.bin.patch"),
     // The storage unlock: the jailbreak image with tools/make-storage-patch.py run on it (142 blocks, 119
-    // of them files). tools/prove-storage.py compares it with the image tested on a calculator.
+    // of them files, and all 142 erased by the OS's Initialize All). tools/prove-storage.py compares it with the
+    // image tested on an 876, which still erased 61. The 875's below has the fix and runs on a real one; an 876 hasn't had it.
     ("os-2.20-cu-876-storage.bin", "os-2.20-cu-876.bin", "os-2.20-cu-876-storage.bin.patch"),
+    // The 875 on 02.20: the same with the ID of an 875. It runs on a real 875 since 27 Dec 2026.
+    ("os-2.20-cu-875-storage.bin", "os-2.20-cu-876-storage.bin", "os-2.20-cu-875.bin.patch"),
 ];
 
 const SUMS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/payload/SHA256SUMS"));
@@ -195,7 +198,7 @@ impl Kit {
     pub fn from_tag(s: &str) -> Kit {
         Kit::ALL.into_iter().find(|k| k.tag() == s).unwrap_or(Kit::M876)
     }
-    /// The older screen: CG100+ is experimental there, and the storage stays 4.7 MB.
+    /// The older screen: CG100+ is experimental there.
     pub fn is_875(self) -> bool {
         self != Kit::M876
     }
@@ -216,9 +219,13 @@ impl Kit {
             Kit::M875Os220 => Some("os-2.20-stock-875.bin"),
         }
     }
-    /// The jailbreak OS with 15 MB of storage. Only the 876's 02.20 has the patch.
+    /// The jailbreak OS with 15 MB of storage. Only 02.20 has the patch; the 875's runs on a real one (27 Dec 2026).
     pub fn storage_image(self) -> Option<&'static str> {
-        (self == Kit::M876).then_some("os-2.20-cu-876-storage.bin")
+        match self {
+            Kit::M876 => Some("os-2.20-cu-876-storage.bin"),
+            Kit::M875Os220 => Some("os-2.20-cu-875-storage.bin"),
+            Kit::M875 => None,
+        }
     }
     pub fn image_for(self, a: Action) -> Result<&'static str, String> {
         match a {
@@ -276,10 +283,12 @@ pub fn pick(model: &[u8], ver: Option<&str>) -> Result<Kit, String> {
 /// skips device info). `pick` alone would refuse it for good, and a cut-off 875 could never get an OS again. What the
 /// flasher finds in its flash decides instead: no OS that starts, or CASIO's 02.00.0000 (what 02.00.0202 and
 /// 02.00.2202 have there; the 02.00.0212 and 02.10 have other text), or its 02.20.0000. Anything else is still refused.
+/// With no OS at all it gets 02.20: that is what a cut-off 15 MB write was putting on it, and the only one with
+/// a 15 MB image.
 pub fn pick_silent_875(no_os: bool, is_0200: bool, is_0220: bool) -> Result<Kit, String> {
-    if is_0220 {
+    if is_0220 || no_os {
         Ok(Kit::M875Os220)
-    } else if no_os || is_0200 {
+    } else if is_0200 {
         Ok(Kit::M875)
     } else {
         pick(b"875", None)

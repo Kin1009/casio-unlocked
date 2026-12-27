@@ -459,7 +459,7 @@ impl Installer {
     /// Said while CG100+ goes onto a model 875, and when it is on.
     pub(super) fn note_875(&self) -> Option<gpui::Div> {
         self.is_875().then(|| {
-            small("Model 875: CG100+ is experimental on it. It runs, but expect bugs, and tell us about them on Discord. The storage stays 4.7 MB. If the screen stays dark after ON, hold DEL and press ON: Casio's HOME opens.")
+            small(format!("Model 875: CG100+ is experimental on it. It runs, but expect bugs, and tell us about them on Discord. {}If the screen stays dark after ON, hold DEL and press ON: Casio's HOME opens.", if self.big_image || self.on_big() { "" } else { "The storage stays 4.7 MB. " }))
                 .text_color(white())
         })
     }
@@ -746,7 +746,7 @@ impl Installer {
 
     pub(super) fn sizes_view(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let rows: Vec<Btn> = [
-            ("size-big", true, "15 MB", "Room for CG100+, games and your own files. Model 876 on OS 02.20; any other keeps 4.7 MB."),
+            ("size-big", true, "15 MB", "Room for CG100+, games and your own files. For OS 02.20; any other keeps 4.7 MB."),
             ("size-small", false, "4.7 MB", "What the calculator came with."),
         ]
         .into_iter()
