@@ -444,6 +444,7 @@ pub fn cli(stage: Stage, mut job: Job) -> i32 {
             }
             Action::Jailbreak => println!("would {} with {} ({files}) and copy {}; nothing written", action.tag(), k.image(), k.menu_bin()),
             Action::Restore => println!("would {} with {} ({files}); nothing written", action.tag(), k.image_for(action).unwrap_or("?")),
+            Action::Recover875 => println!("would ERASE EVERY FILE, then write {}; nothing written", k.image_for(action).unwrap_or("?")),
         }
         Ok(w)
     };

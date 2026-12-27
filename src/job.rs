@@ -178,6 +178,9 @@ pub fn prepare(
     boot: &[u8],
     ev: &mut dyn FnMut(Event),
 ) -> proto::R<(Kit, Write)> {
+    if job.action == Action::Recover875 {
+        return Ok((crate::recover::kit(ver), crate::recover::prepare(tr, ver, boot, ev)?));
+    }
     let id = &boot[proto::ID_IN_BOOT..];
     let silent_875 = ver.is_none() && &id[..3] == b"875";
     let known = if silent_875 { None } else { Some(payload::pick(id, ver).map_err(Fail::Refused)?) };

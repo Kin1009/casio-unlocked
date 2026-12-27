@@ -16,7 +16,7 @@ impl Installer {
     /// The button that starts the OS write, as its errors name it too.
     pub(super) fn go_label(&self) -> &'static str {
         match self.action {
-            Action::Restore => Action::Restore.label(),
+            a @ (Action::Restore | Action::Recover875) => a.label(),
             Action::Jailbreak => "Write the OS",
         }
     }
@@ -482,18 +482,20 @@ impl Installer {
 
     /// The rest of what the app does.
     pub(super) fn more_view(&mut self, cx: &mut Context<Self>) -> gpui::Div {
-        let what: [(&'static str, &'static str, &'static str); 7] = [
+        let what: [(&'static str, &'static str, &'static str); 8] = [
             ("q-plus", "CG100+", "Exact answers, working and your subjects. Get it, update it or change your subjects."),
             ("q-games", "Games and apps", "DOOM, a Game Boy emulator and ten more, to open from the add-in menu."),
             ("q-files", "Add files", "Your notes, tables, pictures and PDFs, to read in CG100+."),
             ("q-size", "Storage size", "15 MB instead of the 4.7 MB the calculator came with, or back."),
             ("q-restore", "Restore stock OS", "Puts Casio's own OS back. Your files stay."),
             ("q-rescue", "Rescue", "For a calculator that only shows OS ERROR."),
+            ("q-erase", "Erase and restore", "Only for a model 875 that says File System ERROR. Deletes every file on it and puts Casio's own OS back."),
             ("q-discord", "Discord", "Help, questions, ideas and new versions. Opens in your browser."),
         ];
         let rows: Vec<Btn> = what
             .into_iter()
             .enumerate()
+            .filter(|(_, (id, ..))| CAN_RECOVER || *id != "q-erase")
             .map(|(i, (id, name, line))| {
                 let go = self.chevron();
                 self.list_row(i, id, cx)
@@ -517,6 +519,7 @@ impl Installer {
                         3 => this.open_page(Step::Storage, cx),
                         4 => this.open_page(Step::Restore, cx),
                         5 => this.open_page(Step::Rescue, cx),
+                        6 => this.ask_recover(e, w, cx),
                         _ => this.ask_discord(cx),
                     }))
             })

@@ -46,6 +46,11 @@ const RESTORE_NOTE: &str = "Your files stay. CG100+ and other add-ins won't run 
 const DISCORD: &str = "https://discord.gg/RHapgDBtj7";
 const ICON: &[u8] = include_bytes!("../assets/icon-128.png");
 
+/// What has to be typed before Erase and restore starts.
+const ERASE: &str = "ERASE";
+/// Erase and restore (a model 875 whose storage is broken) has only been tried from a Mac.
+const CAN_RECOVER: bool = cfg!(target_os = "macos");
+
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum Step {
     /// The first screen: what is plugged in, and the one thing to do about it.
@@ -58,6 +63,8 @@ enum Step {
     Restore,
     Storage,
     Rescue,
+    /// Erase and restore: what it does, and ERASE to type before it starts.
+    Confirm,
     /// USB Flash mode: copy the calculator's files to this computer, because the write blanks its storage.
     Files,
     /// The files are saved (or don't need to be): waiting for OS Update mode.
@@ -261,6 +268,9 @@ struct Installer {
     admin_rx: Option<Receiver<Result<(), String>>>,
     /// Why it didn't reopen, in a few words.
     admin_msg: Option<String>,
+    /// What has been typed on the Confirm step.
+    typed: String,
+    focus: FocusHandle,
 }
 
 impl Installer {
@@ -350,6 +360,8 @@ impl Installer {
             allowed: device::can_write(),
             admin_rx: None,
             admin_msg: None,
+            typed: String::new(),
+            focus: cx.focus_handle(),
         };
         log::line(&format!("permission to write in OS Update mode: {}", if me.allowed { "yes" } else { "no" }));
         if let Ok(d) = std::env::var("CU_DEMO") {
@@ -385,6 +397,40 @@ impl Installer {
             "noadmin" => self.usb = Usb::None,
             "noadmin-found" => self.usb = Usb::Update,
             "noadmin-restore" => (self.usb, self.step) = (Usb::Update, Step::Restore),
+            "recover-confirm" | "recover-typed" => {
+                self.usb = Usb::Update;
+                self.action = Action::Recover875;
+                self.step = Step::Confirm;
+                self.typed = if d == "recover-typed" { ERASE.into() } else { "ERA".into() };
+            }
+            "recover-wiping" | "recover-writing" | "recover-cutoff" | "recover-wipecut" | "recover-before" | "recover-oserror" => {
+                self.usb = Usb::Update;
+                self.action = Action::Recover875;
+                self.step = Step::Flash;
+                self.flashing = true;
+                if !matches!(d, "recover-before" | "recover-oserror") {
+                    self.on_flash(Msg::Ev(Event::Version("02.00.2202".into())));
+                    self.on_flash(Msg::Ev(Event::Model("875".into())));
+                    self.on_flash(Msg::Ev(Event::Image(Kit::M875.stock_image().unwrap().into())));
+                    self.on_flash(Msg::Ev(Event::WipeStarted));
+                    self.on_flash(Msg::Ev(Event::Progress(2100, 7872)));
+                }
+                if matches!(d, "recover-writing" | "recover-cutoff") {
+                    self.on_flash(Msg::Ev(Event::WriteStarted));
+                    self.on_flash(Msg::Ev(Event::Progress(6400, 7872)));
+                }
+                match d {
+                    "recover-cutoff" => self.on_flash(Msg::Failed(Why::CutOff, "81% OS packet 1409/2880: bulk IN: Pipe error".into())),
+                    "recover-wipecut" => self.on_flash(Msg::Failed(Why::WipeCut, "26% storage packet 2101/4992: DATA OUT: Input/Output Error".into())),
+                    "recover-before" => self.on_flash(Msg::Failed(Why::Before, "calc did not come back on USB within 120 s".into())),
+                    "recover-oserror" => self.on_flash(Msg::Failed(Why::OsError, "calc is in OS ERROR mode (check answered with NAK 04)".into())),
+                    _ => {}
+                }
+            }
+            "recover-done" => {
+                self.action = Action::Recover875;
+                self.on_flash(Msg::Done(Action::Recover875, Kit::M875));
+            }
             "restoring" => {
                 self.action = Action::Restore;
                 self.step = Step::Flash;
@@ -1014,7 +1060,7 @@ impl Installer {
                 // Restore has no Apps step: the files already on the drive stay as they are.
                 self.step = if self.saved.is_some() {
                     Step::PutBack
-                } else if a == Action::Restore {
+                } else if matches!(a, Action::Restore | Action::Recover875) {
                     Step::Done
                 } else {
                     self.after_write()
@@ -1059,7 +1105,7 @@ impl Installer {
                     // The storage is either blank or was in this layout already.
                     self.seen = Some(self.written());
                 }
-                let mut e = flash_error(why.clone(), &text, self.go_label(), self.saved.as_ref());
+                let mut e = flash_error(why.clone(), &text, self.action, self.go_label(), self.saved.as_ref());
                 if self.rescuing && why == Why::NoAuth {
                     e.1 = "The rescue needs administrator rights.\n>Press Rescue and enter your password.".into();
                 }
@@ -1237,7 +1283,7 @@ impl Installer {
         let (Some(drive), Some(saved)) = (self.drive.clone(), self.saved.clone()) else { return };
         log::line(&format!("pressed Put files back: {} files", saved.count()));
         // Restore ends here; a jailbreak goes on to the menu and apps on the same drive.
-        let eject = self.action == Action::Restore;
+        let eject = matches!(self.action, Action::Restore | Action::Recover875);
         let (tx, rx) = channel();
         std::thread::spawn(move || back_job(drive, saved, eject, tx));
         self.copy_rx = Some(rx);
@@ -1317,7 +1363,7 @@ impl Installer {
             && self.error.is_none()
             && match self.step {
                 Step::Connect => matches!(self.home(), cgplus::Home::First | cgplus::Home::OsMode | cgplus::Home::NeedsOs(_)),
-                Step::Restore | Step::Storage | Step::Rescue => true,
+                Step::Restore | Step::Storage | Step::Rescue | Step::Confirm => true,
                 _ => false,
             }
     }
@@ -1367,6 +1413,54 @@ impl Installer {
                 log::line(&format!("not reopened: {e}"));
                 self.admin_msg = Some(e);
             }
+        }
+        cx.notify();
+    }
+
+    /// Erase and restore, from the first screen or after a try that wrote nothing: always through the
+    /// question, because another calculator may be plugged in by now.
+    fn ask_recover(&mut self, _: &ClickEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.flashing {
+            return;
+        }
+        log::line("pressed Erase and restore: asking first");
+        self.apps_only = false;
+        self.mine_mode = false;
+        self.flow = false;
+        self.plus_done = None;
+        // (an error screen comes here too: only the More page may be gone back to)
+        self.from_more |= self.step == Step::More;
+        self.action = Action::Recover875;
+        self.typed.clear();
+        self.error = None;
+        self.fail = None;
+        self.step = Step::Confirm;
+        w.focus(&self.focus);
+        cx.notify();
+    }
+
+    fn can_erase(&self) -> bool {
+        self.step == Step::Confirm && self.allowed && self.usb == Usb::Update && self.typed == ERASE
+    }
+
+    fn start_recover(&mut self, e: &ClickEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.can_erase() {
+            log::line("ERASE was typed");
+            self.start_flash(e, w, cx);
+        }
+    }
+
+    fn on_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        if self.step != Step::Confirm || k.modifiers.platform || k.modifiers.control || k.modifiers.alt {
+            return;
+        }
+        if k.key == "backspace" {
+            self.typed.pop();
+        } else if let Some(c) = k.key_char.as_deref().or(Some(k.key.as_str())).filter(|c| c.len() == 1 && c.as_bytes()[0].is_ascii_alphabetic())
+            && self.typed.len() < 12
+        {
+            self.typed += &c.to_ascii_uppercase();
         }
         cx.notify();
     }
@@ -1760,7 +1854,7 @@ impl Installer {
         self.error.is_none()
             && !(self.flashing || self.copying || self.getting.is_some())
             && match self.step {
-                Step::More | Step::Restore | Step::Storage | Step::Rescue | Step::MyFiles => true,
+                Step::More | Step::Restore | Step::Storage | Step::Rescue | Step::Confirm | Step::MyFiles => true,
                 Step::Plus => !self.go && !self.flow_written,
                 Step::Apps => self.apps_only,
                 // Once the calculator's been cleared there's no way back, only on.
@@ -1775,6 +1869,7 @@ impl Installer {
         self.error = None;
         self.cut_off = false;
         self.eject_only = false;
+        self.typed.clear();
         if self.broken.is_some() && self.saved.is_some() {
             // The files are only on this computer now: this run goes on until they're back.
             self.fail = None;
@@ -1783,13 +1878,13 @@ impl Installer {
             return;
         }
         // Nothing was written: the backup folder stays on the computer, but this run forgets it.
-        if matches!(self.step, Step::Flash | Step::Files | Step::Ready) {
+        if matches!(self.step, Step::Confirm | Step::Flash | Step::Files | Step::Ready) {
             self.saved = None;
             self.seen = None;
             self.asked_files = false;
         }
         self.fail = None;
-        let page = matches!(self.step, Step::Restore | Step::Storage | Step::Rescue | Step::Apps | Step::MyFiles);
+        let page = matches!(self.step, Step::Restore | Step::Storage | Step::Rescue | Step::Confirm | Step::Apps | Step::MyFiles);
         self.to_start();
         if more && page {
             self.step = Step::More;
@@ -1925,10 +2020,33 @@ fn plain(body: &str) -> String {
 
 
 /// `go`: the button that starts the write again.
-fn flash_error(why: Why, text: &str, go: &str, saved: Option<&Saved>) -> (String, String) {
+fn flash_error(why: Why, text: &str, action: Action, go: &str, saved: Option<&Saved>) -> (String, String) {
     let safe = files_safe(saved);
     let at = || text.split_once("% ").unwrap_or((text.trim_end_matches('%'), ""));
     let (h, b) = match why {
+        // Erase and restore has its own words: no files to keep, and OS ERROR isn't promised a way back.
+        Why::OsError if action == Action::Recover875 => (
+            "OS ERROR screen.".to_string(),
+            "Nothing was written now. Erase and restore only works from OS Update mode, and this calculator is on its OS ERROR screen.\n>Ask on Discord before you try anything else: there's no proven way back from this screen for a model 875.".to_string(),
+        ),
+        Why::WipeCut if action == Action::Recover875 => {
+            let (pct, why) = at();
+            (
+                format!("Stopped at {pct}%, before the OS."),
+                format!("The OS on the calculator wasn't touched; its storage is partly erased.\n>Leave the cable in and press {go} again. If the calculator has restarted, choose OS Update on it first.\n~({why})"),
+            )
+        }
+        Why::CutOff if action == Action::Recover875 => {
+            let (pct, why) = at();
+            (
+                format!("Write stopped at {pct}%."),
+                format!("The calculator has no complete OS now.\n!Don't unplug, restart or switch it off: Casio's update program may still be running in its memory, and that's what makes another try possible.\n>Press {go} again now. If it stops again, leave everything plugged in and ask on Discord.\n~({why})"),
+            )
+        }
+        Why::Before if action == Action::Recover875 => (
+            "Stopped. Nothing was written.".into(),
+            format!(">Unplug the cable, plug it back in, choose OS Update, and press {go}.\nDoes the calculator show System ERROR? Press RESTART on its back first.\n~If it stops here every time, quit other CASIO programs and turn off fxASPIDriver2 in the Mac's System Settings.\n~({text})"),
+        ),
         Why::WrongMode => (
             "That's not OS Update mode.".to_string(),
             "The calculator is plugged in, but in another mode.\n>Unplug the cable, plug it back in, and choose OS Update on the calculator.".to_string(),
@@ -2208,6 +2326,11 @@ impl Installer {
             Step::More => ("Games and more.".into(), "What else this app does with your calculator.".into(), None),
             Step::Plus => self.plus_words(),
             Step::Restore | Step::Storage | Step::Rescue => self.page_words(),
+            Step::Confirm => (
+                "This erases the whole calculator.".into(),
+                "For a model 875 on 02.00 or 02.20 that starts but says File System ERROR.\nEvery file on it is deleted, and Casio's own OS of the same version is written. That can't be undone.".into(),
+                None,
+            ),
             Step::Files => self.files_screen(),
             Step::Ready => self.ready_screen(),
             Step::PutBack => self.back_screen(),
@@ -2223,6 +2346,8 @@ impl Installer {
                 }
                 let os = self.kit.map_or("02.20", |k| k.os_label());
                 let (h, b) = match self.action {
+                    Action::Recover875 if self.wiping => ("Clearing the storage.", "It takes about 8 minutes in all.\n!Don't touch the calculator, the cable or this computer until it's done.".to_string()),
+                    Action::Recover875 => ("Restoring stock OS.", format!("Your calculator gets Casio's own OS {os} back.\n!This is the part that must not be cut off: don't touch the calculator, the cable or this computer.")),
                     _ if self.wiping => ("Clearing the storage.", "The storage is made another size, and that empties it. The OS comes right after.".to_string()),
                     Action::Jailbreak if self.big_image => ("Writing the OS.", format!("Your calculator gets OS {os} with the add-in menu and 15 MB of storage.")),
                     Action::Jailbreak => ("Writing the OS.", format!("Your calculator gets OS {os} with the add-in menu.")),
@@ -2278,6 +2403,11 @@ impl Installer {
                 none,
             ),
             Step::Done if self.plus_done.is_some() => self.plus_done_words(),
+            Step::Done if self.action == Action::Recover875 => (
+                "Casio's OS is back.".into(),
+                "The calculator checked both parts: the storage is empty and Casio's own OS is written.\nUnplug the cable. If the screen stays blank, press RESTART on the back. If it asks to initialise, choose Initialize All.\n~Add-ins won't run until you get CG100+ again.".into(),
+                none,
+            ),
             Step::Done if self.action == Action::Restore => (
                 "Stock OS restored.".into(),
                 format!(
@@ -2756,6 +2886,9 @@ impl Installer {
         if self.step == Step::Plus && !self.flow_written {
             return &[];
         }
+        if self.action == Action::Recover875 {
+            return &[(Step::Confirm, "Confirm"), (Step::Flash, "Restore"), (Step::Done, "Done")];
+        }
         if self.flow && around {
             &[(Step::Files, "Save files"), (Step::Flash, "Write the OS"), (Step::PutBack, "Files back"), (Step::Plus, "CG100+"), (Step::Done, "Done")]
         } else if self.flow {
@@ -2788,8 +2921,42 @@ impl Installer {
             Step::MyFiles => Some(self.files_panel(cx)),
             Step::Plus if !self.go => Some(self.ticks_view(cx)),
             Step::Storage => Some(self.sizes_view(cx)),
+            Step::Confirm => Some(self.confirm_panel()),
             _ => None,
         }
+    }
+
+    /// Erase and restore: what to know first, and the word to type.
+    fn confirm_panel(&self) -> gpui::Div {
+        let line = |s: &'static str| div().flex().gap(px(8.)).child(div().flex_none().child("•")).child(div().flex_1().min_w_0().child(s));
+        self.panel_box()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .text_size(px(16.))
+            .line_height(px(23.))
+            .child(line("Put fresh batteries in the calculator, and plug the computer into its charger."))
+            .child(line("It takes about 8 minutes. Don't unplug or restart the calculator before it's done: cut off while the OS is being written, it may not start again."))
+            .child(line("Quit other CASIO programs, and turn off fxASPIDriver2 in the Mac's System Settings if it's there."))
+            .child(line("If the calculator shows OS ERROR instead, stop: this can't restore it."))
+            .child(div().pt(px(8.)).font_weight(FontWeight::SEMIBOLD).child(if self.usb == Usb::Update {
+                "To go on, type ERASE:"
+            } else {
+                "Choose OS Update on the calculator. Then type ERASE:"
+            }))
+            .child(
+                div()
+                    .w(px(200.))
+                    .h(px(40.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(if self.typed == ERASE { rgb(RED) } else { rgb(GREY) })
+                    .text_size(px(16.))
+                    .child(format!("{}|", self.typed)),
+            )
     }
 
     /// Small lines under the words.
@@ -2804,7 +2971,7 @@ impl Installer {
             Step::Plus if !self.go => self.ticks_notes(),
             Step::Plus => self.note_875().into_iter().collect(),
             Step::MyFiles => self.files_notes(),
-            Step::Restore | Step::Storage | Step::Rescue => self.admin_note().into_iter().collect(),
+            Step::Restore | Step::Storage | Step::Rescue | Step::Confirm => self.admin_note().into_iter().collect(),
             Step::Apps if self.apps_only || self.drive.is_some() => {
                 let (line, warn) = self.space_line();
                 let nomenu = self.apps_only && self.look.as_ref().is_some_and(|l| l.menu == Menu::Missing);
@@ -2835,6 +3002,17 @@ impl Installer {
                 _ if self.fetch_failed => self.fetch_acts(cx),
                 Step::Plus if self.eject_only => Acts::main(button("eject", "Eject").on_click(cx.listener(Self::eject_plus))),
                 Step::Plus => Acts::main(button("ok", "OK").on_click(cx.listener(Self::home_again))),
+                // Cut off: go on at once, while the flasher may still be running. Nothing written: ask again.
+                Step::Flash if self.action == Action::Recover875 && !self.cut_off && !self.rescuing => {
+                    let a = if !retry {
+                        Acts::default()
+                    } else if self.usb == Usb::Update {
+                        Acts::main(button("again", Action::Recover875.label()).on_click(cx.listener(Self::ask_recover)))
+                    } else {
+                        Acts::wait(UPDATE)
+                    };
+                    a.with(over(cx))
+                }
                 Step::Flash if rescue && !self.cut_off => {
                     let a = if self.usb == Usb::Update { Acts::main(button("rescue", "Rescue").on_click(cx.listener(Self::start_rescue))) } else { Acts::wait("Waiting for the calculator") };
                     a.with(over(cx))
@@ -2849,6 +3027,12 @@ impl Installer {
             };
         }
         match self.step {
+            Step::Confirm if self.asks_admin() => self.admin_acts(cx).with(back(cx)),
+            Step::Confirm if self.usb != Usb::Update => Acts::wait(UPDATE).with(back(cx)),
+            Step::Confirm => {
+                let b = button("erase", Action::Recover875.label());
+                Acts::main(if self.can_erase() { b.on_click(cx.listener(Self::start_recover)) } else { dim(b) }).with(back(cx))
+            }
             Step::Connect => self.home_acts(cx),
             Step::More => Acts::default().with(back(cx)),
             Step::Plus => self.plus_acts(cx),
@@ -2885,7 +3069,7 @@ impl Installer {
             // Every Done but Restore's offers Add files (My files' own: Add more).
             Step::Done => {
                 let quit = Acts::main(button("quit", "Quit").on_click(cx.listener(Self::quit)));
-                if self.action == Action::Restore && !self.mine_mode && !self.apps_only {
+                if matches!(self.action, Action::Restore | Action::Recover875) && !self.mine_mode && !self.apps_only {
                     return quit;
                 }
                 quit.with(button_outline("addfiles", if self.mine_mode { "Add more" } else { "Add files" }).on_click(cx.listener(Self::start_myfiles)))
@@ -2928,7 +3112,7 @@ impl Installer {
             Step::Ready | Step::Restore if self.usb == Usb::Update => here,
             Step::Ready | Step::Restore => update,
             Step::Rescue => Shot::Hold,
-            Step::Done if self.action == Action::Restore && !self.mine_mode && !self.apps_only => Shot::Front("stock", Cable::Out),
+            Step::Done if matches!(self.action, Action::Restore | Action::Recover875) && !self.mine_mode && !self.apps_only => Shot::Front("stock", Cable::Out),
             Step::Done => Shot::Front("list", Cable::Out),
             _ if self.drive.is_some() && self.look_err.is_none() => here,
             _ => flash,
@@ -2941,6 +3125,7 @@ impl Installer {
             _ if self.error.is_some() || self.drive.is_some() => None,
             Step::Apps | Step::MyFiles => Some("flash"),
             Step::Storage if self.usb != Usb::Update => Some("update"),
+            Step::Confirm if self.usb != Usb::Update => Some("update"),
             _ => None,
         }
     }
@@ -2961,6 +3146,8 @@ impl Render for Installer {
         let takes_drop = self.step == Step::MyFiles && self.error.is_none() && !self.copying && self.blocked().is_none();
         div()
             .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
             .when(takes_drop, |d| {
                 d.on_drop(cx.listener(|this, p: &ExternalPaths, _, cx| {
                     this.add_files(p.paths());
