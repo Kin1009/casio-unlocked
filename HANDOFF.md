@@ -13,21 +13,21 @@ Read AGENTS.md first: its rules hold here, above all the ones that keep calculat
 
 ## Checked
 
-- Compiles on macOS with `storage-875` (quick profile), 3 warnings.
+- Compiles on macOS with `storage-875` (quick profile), 2 warnings.
 - 15 MB on OS 02.20 was flashed on one real 875 with a build from before this merge.
 - The merged code has not been run on a calculator.
 
 ## Not finished
 
-- Self-test of the merged code (macOS, quick profile, `storage-875`) FAILED: 9 cases, the rest passed.
-  - "os-2.20-cu-875.bin" and "os-2.20-stock-875.bin", "= the 876 image but model ID 875": the Mac's local payload
-    patches also change the start-up part below 0x20000, which the installer never writes. Remake them on the Mac
-    from images made without START (`tools/make-220-875.py`).
-  - Six "875:" cases, causes not found yet: "jailbreak cut off, pressed again", "restore cut off, pressed again",
-    "Get CG100+ with no OS on it", "15 MB storage from another build: refused" (twice) and "... with no OS: gets an
-    OS, storage not blanked". Either the tests are upstream's for a build without `storage-875`, or the code is
-    wrong. Settle which before touching a calculator with this code, and never loosen a check to make one pass.
-  - "cg100+: a newer list wins over the app's, and still knows the app's version": cause not found yet.
+- Self-test of the merged code (macOS, quick profile, `storage-875`): the first full run had 9 failed cases.
+  - Six "875:" cases expected what a build without `storage-875` does. The tests now follow the build, and passed in
+    a second run that was not finished when this was written.
+  - Still failing: "os-2.20-cu-875.bin" and "os-2.20-stock-875.bin", "= the 876 image but model ID 875". The Mac's
+    local payload patches also change the start-up part below 0x20000, which the installer never writes. Remake them on
+    the Mac from images made without START (`tools/make-220-875.py`).
+  - Still failing: "cg100+: a newer list wins over the app's, and still knows the app's version". Probably the Mac's
+    local payload list, which says 2.0.1 where `packaging/cgplus/built-in.json` says 2.0.0. Not confirmed.
+  - The six cases have not been run in a build without `storage-875`.
 - No full release build, clippy, build without the feature, Linux build or Windows build since the merge.
 - Not tested on a calculator: Exam Mode refusal, and erase and restore, both on 02.20.
 

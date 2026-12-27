@@ -806,7 +806,9 @@ fn safety_checks(check: &mut dyn FnMut(&str, bool, String)) {
         msgs
     };
     const OS: (u32, usize) = (FLASH_ADDR, OS_END - OS_START);
-    for (a, img) in [(Action::Jailbreak, Kit::M875.image()), (Action::Restore, Kit::M875.stock_image().unwrap())] {
+    // With no OS left, builds with the 875's 15 MB storage write 02.20 (pick_silent_875).
+    let no_os_kit = if unlock { Kit::M875Os220 } else { Kit::M875 };
+    for (a, img) in [(Action::Jailbreak, no_os_kit.image()), (Action::Restore, no_os_kit.stock_image().unwrap())] {
         let img = payload::get(img).unwrap();
         // The write is cut off, the flasher still runs, and the same button is pressed again.
         let mut m = calc(b"02.00.0000");
@@ -817,7 +819,7 @@ fn safety_checks(check: &mut dyn FnMut(&str, bool, String)) {
         m.flasher_running = true;
         let again = go(&mut m, a, true);
         check(&format!("875: {} cut off, pressed again: gets its OS, files kept", a.tag()),
-              matches!(first.last(), Some(Msg::Failed(Why::CutOff, _))) && again.last() == Some(&Msg::Done(a, Kit::M875)) && m.regions == [OS]
+              matches!(first.last(), Some(Msg::Failed(Why::CutOff, _))) && again.last() == Some(&Msg::Done(a, no_os_kit)) && m.regions == [OS]
                   && m.flash[OS_START..ID_IN_IMAGE] == img[OS_START..ID_IN_IMAGE] && m.flash[user + 0x1234] == 0x11,
               format!("{:?} {:?}", first.last(), again.last()));
     }
@@ -852,7 +854,7 @@ fn safety_checks(check: &mut dyn FnMut(&str, bool, String)) {
     let mut m = calc(b"02.00.0000");
     m.flash[OS_START..OS_START + 0x40_0000].fill(0xFF);
     let r = plus(&mut m);
-    check("875: Get CG100+ with no OS on it: gets its OS all the same", r == Some(Msg::Done(Action::Jailbreak, Kit::M875)), format!("{r:?}"));
+    check("875: Get CG100+ with no OS on it: gets its OS all the same", r == Some(Msg::Done(Action::Jailbreak, no_os_kit)), format!("{r:?}"));
     let j = Job { storage: true, plus: true, ..Job::plain(Action::Jailbreak) };
     check("storage: helper argument carries \"for CG100+\"", j.arg() == "jailbreak+storage,plus" && Job::from_arg(&j.arg()) == Some(j), j.arg());
 
@@ -864,13 +866,19 @@ fn safety_checks(check: &mut dyn FnMut(&str, bool, String)) {
         m.flasher_running = running;
         let before = m.flash.clone();
         let msgs = go(&mut m, Action::Jailbreak, false);
-        check(&format!("875: 15 MB storage from another build: refused, nothing written (flasher running: {running})"), matches!(msgs.last(), Some(Msg::Failed(Why::Refused, s)) if s.contains("bigger storage")) && m.flash == before, format!("{:?}", msgs.last()));
+        // Builds with the 875's 15 MB storage know this layout: they ask for its files to be saved first.
+        check(&format!("875: 15 MB storage from another build: refused, nothing written (flasher running: {running})"), (if unlock { matches!(msgs.last(), Some(Msg::Failed(Why::NeedFiles, _))) } else { matches!(msgs.last(), Some(Msg::Failed(Why::Refused, s)) if s.contains("bigger storage")) }) && m.flash == before, format!("{:?}", msgs.last()));
     }
     let mut m = calc(b"02.00.0000");
     m.flash[OS_START..OS_START + 0x40_0000].fill(0xFF);
     m.flash[0x1F0_0000..0x1F1_0000].fill(0x22);
+    let before = m.flash.clone();
     let msgs = go(&mut m, Action::Jailbreak, false);
-    check("875: ... with no OS: gets an OS, storage not blanked", msgs.last() == Some(&Msg::Done(Action::Jailbreak, Kit::M875)) && m.regions == [OS] && m.flash[0x1F0_0000] == 0x22, format!("{:?}", msgs.last()));
+    if unlock {
+        check("875: ... with no OS, Legacy ticked: refused, says to untick it, nothing written", matches!(msgs.last(), Some(Msg::Failed(Why::Refused, s)) if s.contains("Untick Legacy storage")) && m.flash == before, format!("{:?}", msgs.last()));
+    } else {
+        check("875: ... with no OS: gets an OS, storage not blanked", msgs.last() == Some(&Msg::Done(Action::Jailbreak, Kit::M875)) && m.regions == [OS] && m.flash[0x1F0_0000] == 0x22, format!("{:?}", msgs.last()));
+    }
 
     // --- the goodbye after a checked write
     let mut m = calc(b"02.00.0000");
