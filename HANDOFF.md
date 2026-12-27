@@ -19,8 +19,10 @@ Read AGENTS.md first: its rules hold here, above all the ones that keep calculat
 
 ## Not finished
 
-- The self-test of the merged code had not finished. Two cases failed so far: "os-2.20-cu-875.bin" and
-  "os-2.20-stock-875.bin", "= the 876 image but model ID 875". Cause not confirmed yet.
+- Self-test of the merged code (macOS, quick profile): 619 lines ok, SELFTEST FAILED. The two failures are
+  "os-2.20-cu-875.bin" and "os-2.20-stock-875.bin", "= the 876 image but model ID 875". Cause: the Mac's local
+  payload patches also change the start-up part below 0x20000, which the installer never writes. Remake those
+  patches on the Mac from images made without START (`tools/make-220-875.py`), then run the self-test again.
 - No full release build, clippy, build without the feature, Linux build or Windows build since the merge.
 - Not tested on a calculator: Exam Mode refusal, and erase and restore, both on 02.20.
 
