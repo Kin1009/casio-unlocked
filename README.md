@@ -1,7 +1,7 @@
 # Casio Unlocked installer
 
 [![Discord](https://img.shields.io/badge/Discord-Join%20Casio%20Unlocked-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/RHapgDBtj7)
-[![Download](https://img.shields.io/badge/Download-casio--unlocked.pages.dev-ff1a08?style=for-the-badge)](https://casio-unlocked.pages.dev/)
+[![Download](https://img.shields.io/badge/Download-casio.sayer.dev-ff1a08?style=for-the-badge)](https://casio.sayer.dev/)
 
 **Help, bug reports and new apps: [join the Discord](https://discord.gg/RHapgDBtj7)**.
 
@@ -51,10 +51,10 @@ No. Copying an mpm.bin from MPM's or KhiCAS's download page replaces the Casio U
 **Can I use it in an exam?**
 No. Before an exam, use Restore stock OS to put CASIO's own OS back.
 
-**Downloads** (ready to run, with everything inside): https://casio-unlocked.pages.dev/
+**Downloads** (ready to run, with everything inside): https://casio.sayer.dev/
 
-- Windows: https://casio-unlocked.pages.dev/dl/casio-unlocked-windows.zip
-- Linux: https://casio-unlocked.pages.dev/dl/casio-unlocked-linux-x86_64.tar.xz
+- Windows: https://casio.sayer.dev/dl/casio-unlocked-windows.zip
+- Linux: https://casio.sayer.dev/dl/casio-unlocked-linux-x86_64.tar.xz
 
 Each GitHub release here holds only `latest.json`, which the app reads on start to offer a newer version
 (the builds themselves are on the site above).
