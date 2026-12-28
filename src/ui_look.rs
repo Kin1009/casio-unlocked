@@ -206,6 +206,16 @@ pub(super) fn ask_motion() {
 
 // ------------------------------------------------------------------ buttons and small parts
 
+/// Test builds: the buttons say what and where they are (src/ui_hands.rs).
+#[cfg(feature = "fake-drive")]
+fn hand(b: Btn, kind: &'static str, id: String) -> Btn {
+    b.relative().child(hands::mark(kind, id))
+}
+#[cfg(not(feature = "fake-drive"))]
+fn hand(b: Btn, _: &'static str, _: String) -> Btn {
+    b
+}
+
 fn can_focus(b: Btn) -> Btn {
     focus_in(b.border_2().tab_index(0), white())
 }
@@ -217,7 +227,7 @@ pub(super) fn focus_in(b: Btn, c: Hsla) -> Btn {
 
 /// The one red button. Its words are big enough for white on red.
 pub(super) fn button(id: &'static str, label: &'static str) -> Btn {
-    can_focus(div().id(id))
+    hand(can_focus(div().id(id)), "main", id.into())
         .h(px(48.))
         .px(px(24.))
         .flex()
@@ -235,7 +245,7 @@ pub(super) fn button(id: &'static str, label: &'static str) -> Btn {
 }
 
 pub(super) fn button_outline(id: &'static str, label: &'static str) -> Btn {
-    can_focus(div().id(id))
+    hand(can_focus(div().id(id)), "quiet", id.into())
         .h(px(36.))
         .px(px(14.))
         .flex()
@@ -253,7 +263,7 @@ pub(super) fn button_outline(id: &'static str, label: &'static str) -> Btn {
 
 /// There, but it can't be pressed yet.
 pub(super) fn dim(b: Btn) -> Btn {
-    b.bg(rgb(0x222222)).border_color(rgb(0x222222)).text_color(rgb(GREY)).hover(|s| s.bg(rgb(0x222222))).cursor_default().tab_stop(false)
+    hand(b, "dim", String::new()).bg(rgb(0x222222)).border_color(rgb(0x222222)).text_color(rgb(GREY)).hover(|s| s.bg(rgb(0x222222))).cursor_default().tab_stop(false)
 }
 
 pub(super) fn link(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> Btn {
@@ -262,12 +272,16 @@ pub(super) fn link(id: impl Into<gpui::ElementId>, label: impl Into<SharedString
 
 /// A word or sign that can be pressed.
 pub(super) fn word(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> Btn {
-    can_focus(div().id(id)).border_color(gpui::transparent_black()).rounded(px(4.)).flex_none().cursor_pointer().text_color(white()).child(label.into())
+    let id = id.into();
+    let name = id.to_string();
+    hand(can_focus(div().id(id)), "word", name).border_color(gpui::transparent_black()).rounded(px(4.)).flex_none().cursor_pointer().text_color(white()).child(label.into())
 }
 
 /// A row of a list on the right: the whole row can be pressed.
 pub(super) fn row(id: impl Into<gpui::ElementId>) -> Btn {
-    can_focus(div().id(id)).border_color(gpui::transparent_black()).rounded(px(8.)).px(px(10.)).flex().flex_none().gap(px(14.)).cursor_pointer().hover(|d| d.bg(rgb(0x181818)))
+    let id = id.into();
+    let name = id.to_string();
+    hand(can_focus(div().id(id)), "row", name).border_color(gpui::transparent_black()).rounded(px(8.)).px(px(10.)).flex().flex_none().gap(px(14.)).cursor_pointer().hover(|d| d.bg(rgb(0x181818)))
 }
 
 pub(super) fn small(t: impl Into<SharedString>) -> gpui::Div {

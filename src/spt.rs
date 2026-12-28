@@ -359,6 +359,19 @@ impl Transport for SptTransport {
         self.poll = POLL_FLASHER;
     }
 
+    fn drain(&mut self) -> R<usize> {
+        let mut n = 0;
+        // (at most what its buffers could ever hold)
+        while n < 0x1_0000 {
+            let have = (self.status()?.0 as usize).min(CHUNK);
+            if have == 0 {
+                break;
+            }
+            n += self.read(have, crate::proto::READ_TIMEOUT)?.len();
+        }
+        Ok(n)
+    }
+
     fn set_back_within(&mut self, d: Duration) {
         self.back_within = d;
     }
@@ -401,4 +414,51 @@ impl Transport for SptTransport {
         self.poll = POLL_FLASHER;
         Ok(())
     }
+}
+
+/// Test builds: `casio-unlocked disktest scsi`. The pass-through itself on a disk that isn't a calculator (a virtual one): the
+/// same handle, structure and buffer, with commands any disk knows, and the calculator's own C0, which it has to refuse.
+/// Commands: [16 bytes, in or out, length]. The disk's sectors 8 to 15 are written: tools/drive-test.py leaves them unused.
+#[cfg(feature = "fake-drive")]
+pub fn disktest(number: u32, wait: &mut dyn FnMut(&str)) -> i32 {
+    let mut bad = 0;
+    let mut check = |what: &str, ok: bool, more: String| {
+        println!("{} {what} {more}", if ok { " ok  " } else { " FAIL" });
+        bad += !ok as i32;
+    };
+    let disks = interfaces(&GUID_DEVINTERFACE_DISK).len();
+    check("windows lists its disks", disks > 0, format!("({disks})"));
+    check("and none of them is a calculator", find_calc().is_none() && casio_products().is_empty() && !link_present(), String::new());
+    let h = match open_path(&wide(&format!("\\\\.\\PhysicalDrive{number}"))) {
+        Ok(h) => h,
+        Err(e) => {
+            check("the disk opens", false, e.to_string());
+            return bad;
+        }
+    };
+    let mut t = SptTransport { h, usb_id: String::new(), buf: Box::new(Aligned([0; CHUNK])), next_ok: Instant::now(), back_within: BACK_WITHIN, poll: POLL_FLASHER };
+    // READ(16) and WRITE(16): address in 2..10, sectors in 10..14.
+    let rw = |op: u8, at: u64, n: u32| {
+        let mut c = [0u8; 16];
+        c[0] = op;
+        c[2..10].copy_from_slice(&at.to_be_bytes());
+        c[10..14].copy_from_slice(&n.to_be_bytes());
+        c
+    };
+    let r = t.scsi(rw(0x88, 0, 8), true, CHUNK);
+    check("4 KiB come in", r.is_ok() && t.buf.0[510..512] == [0x55, 0xAA], format!("{r:?}"));
+    let want: Vec<u8> = (0..CHUNK).map(|i| (i * 7 + i / 256) as u8).collect();
+    t.buf.0.copy_from_slice(&want);
+    let r = t.scsi(rw(0x8A, 8, 8), false, CHUNK);
+    t.buf.0.fill(0);
+    let r2 = t.scsi(rw(0x88, 8, 8), true, CHUNK);
+    check("4 KiB go out and come back the same", r.is_ok() && r2.is_ok() && t.buf.0[..] == want[..], format!("{r:?} {r2:?}"));
+    let t0 = Instant::now();
+    let r = t.status().map(|_| ());
+    check("a disk's no to C0 is the calculator's kind of no: said once, not tried again", matches!(&r, Err(Fail::Proto(_))) && t0.elapsed() < Duration::from_millis(350), format!("{r:?}"));
+    wait("pull");
+    let t0 = Instant::now();
+    let r = t.scsi(rw(0x88, 0, 8), true, CHUNK);
+    check("with the disk gone: tried 3 more times, then given up", matches!(&r, Err(Fail::Gone(_))) && t0.elapsed() >= Duration::from_millis(1100), format!("{r:?} after {} ms", t0.elapsed().as_millis()));
+    bad
 }

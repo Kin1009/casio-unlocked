@@ -7,3 +7,5 @@
 /site/
 *.log
 /.wrangler/
+/made-up/
+/out/

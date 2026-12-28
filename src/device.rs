@@ -34,6 +34,8 @@ pub fn usb() -> Usb {
     let (pids, link) = (crate::sg::casio_products(), crate::usbfs::link_present());
     #[cfg(windows)]
     let (pids, link) = (crate::spt::casio_products(), crate::spt::link_present());
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let (pids, link) = (vec![], false);
     classify(&pids, link)
 }
 
@@ -61,13 +63,17 @@ fn open_failed(f: Fail) -> Msg {
 }
 
 #[cfg(target_os = "linux")]
-fn open() -> proto::R<crate::sg::SgTransport> {
-    crate::sg::SgTransport::open()
-}
-
+use crate::sg::SgTransport as Calc;
 #[cfg(windows)]
-fn open() -> proto::R<crate::spt::SptTransport> {
-    crate::spt::SptTransport::open()
+use crate::spt::SptTransport as Calc;
+#[cfg(not(any(target_os = "linux", windows)))]
+use crate::noport::NoCalc as Calc;
+
+fn open() -> proto::R<Calc> {
+    if payload::STANDIN {
+        return Err(Fail::Refused(payload::STANDIN_SAYS.into()));
+    }
+    Calc::open()
 }
 
 /// The calc's USB identity, to tell when it has stopped coming and going.
@@ -76,6 +82,8 @@ fn calc_id() -> Option<String> {
     return crate::spt::find_calc().map(|(_, id)| id);
     #[cfg(target_os = "linux")]
     return crate::sg::find_calc().map(|(p, pid, dev)| format!("{p} {pid} {dev}"));
+    #[cfg(not(any(target_os = "linux", windows)))]
+    None
 }
 
 /// Waits until the same calc has been on USB for 2.5 s (it drops off and comes back after a failed
@@ -115,11 +123,17 @@ fn busy() -> Msg {
 /// The last two tries don't ask the calc about its storage: if that question is what went wrong, the write
 /// falls back to the drive size seen in USB Flash mode, or asks for USB Flash mode (layout::decide).
 fn flash_retrying(job: Job, send: &mut dyn FnMut(Msg)) {
-    const TRIES: u32 = 4;
     let Some(_one) = hold::one() else { return send(busy()) };
     let _awake = hold::awake();
+    tries(job, &mut open, &mut settle, send);
+}
+
+/// flash_retrying on whatever `open` opens (the selftest's made-up calculators, too).
+pub fn tries<T: proto::Transport>(job: Job, open: &mut dyn FnMut() -> proto::R<T>, settle: &mut dyn FnMut() -> bool, send: &mut dyn FnMut(Msg)) {
+    const TRIES: u32 = 4;
     let mut held_send = Held::new(send);
     let mut send = |m| held_send.send(m);
+    let mut opened = false;
     for n in 1..=TRIES {
         let mut held = None;
         let mut keep = |m: Msg| match m {
@@ -127,7 +141,17 @@ fn flash_retrying(job: Job, send: &mut dyn FnMut(Msg)) {
             m => send(m),
         };
         match open() {
-            Ok(mut tr) => job::flash(&mut tr, job, n <= TRIES - 2, &mut keep),
+            Ok(mut tr) => {
+                // What the try before this one left unread would be taken for this one's answers.
+                match if n > 1 { tr.drain() } else { Ok(0) } {
+                    Ok(0) | Err(_) => {}
+                    Ok(b) => log::line(&format!("{b} bytes left from the last try, dropped")),
+                }
+                // (a try that never opened the calc hasn't asked it anything)
+                let ask = n <= TRIES - 2 || !opened;
+                opened = true;
+                job::flash(&mut tr, job, ask, &mut keep)
+            }
             Err(f) => keep(open_failed(f)),
         }
         let Some(Msg::Failed(why, text)) = held else { return };
@@ -163,7 +187,7 @@ pub fn start_flash(job: Job) -> mpsc::Receiver<Msg> {
         });
         return rx;
     }
-    #[cfg(windows)]
+    #[cfg(not(target_os = "linux"))]
     std::thread::spawn(move || {
         flash_retrying(job, &mut |m| {
             let _ = tx.send(m);
@@ -180,7 +204,7 @@ pub const RESCUED: &str = "rescue sent";
 /// Starts the OS ERROR rescue. Ends in Failed(OsError, RESCUED) when the calc took it, or Failed(Before, why).
 pub fn start_rescue() -> mpsc::Receiver<Msg> {
     let (tx, rx) = mpsc::channel();
-    #[cfg(windows)]
+    #[cfg(not(target_os = "linux"))]
     std::thread::spawn(move || {
         let _ = tx.send(rescue());
     });

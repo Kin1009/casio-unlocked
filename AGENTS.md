@@ -13,7 +13,7 @@ keep each one small and about one thing.
 
 ## Set up and build
 
-    tools/stub-payload.sh               # empty payload/: compiles, but can't flash (see below)
+    python3 tools/stub-payload.py               # empty payload/: compiles, but can't flash (see below)
     cargo build --release
     cargo clippy --release
 

@@ -12,7 +12,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Stub payload (CASIO's files are not public)
-        run: tools/stub-payload.sh
+        run: python3 tools/stub-payload.py
       - name: Build
         run: cargo build --release
       - name: Clippy

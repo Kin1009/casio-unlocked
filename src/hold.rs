@@ -15,6 +15,8 @@ pub struct One {
     _sock: Option<std::os::unix::net::UnixListener>,
     #[cfg(windows)]
     h: windows_sys::Win32::Foundation::HANDLE,
+    #[cfg(not(any(target_os = "linux", windows)))]
+    _file: std::fs::File,
 }
 
 /// None: another Casio Unlocked on this computer is in the middle of a job. Two of them on one calculator mix their
@@ -32,6 +34,13 @@ pub fn one() -> Option<One> {
             Some(One { _sock: None })
         }
     }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+pub fn one() -> Option<One> {
+    let f = std::fs::File::create(std::env::temp_dir().join("casio-unlocked-flash.lock")).ok()?;
+    f.try_lock().ok()?;
+    Some(One { _file: f })
 }
 
 #[cfg(windows)]
@@ -103,6 +112,11 @@ impl Drop for Awake {
 pub fn awake() -> Awake {
     use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
     unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
+    Awake {}
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+pub fn awake() -> Awake {
     Awake {}
 }
 

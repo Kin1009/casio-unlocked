@@ -244,6 +244,19 @@ impl Transport for SgTransport {
         Ok(out)
     }
 
+    fn drain(&mut self) -> R<usize> {
+        let mut n = 0;
+        // (at most what its buffers could ever hold)
+        while n < 0x1_0000 {
+            let have = (self.status()?.0 as usize).min(CHUNK);
+            if have == 0 {
+                break;
+            }
+            n += self.read(have, crate::proto::READ_TIMEOUT)?.len();
+        }
+        Ok(n)
+    }
+
     fn set_back_within(&mut self, d: Duration) {
         self.back_within = d;
     }

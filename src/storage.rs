@@ -131,13 +131,11 @@ mod imp {
     fn find_drive() -> Option<Drive> {
         // test builds only (--features fake-drive): a loop device with a FAT image stands in for the calc
         #[cfg(feature = "fake-drive")]
-        if let Some(now) = fake_usb() {
-            let (size, dir) = now.strip_prefix("flash ")?.split_once(' ')?;
-            return Some(Drive { disk: dir.into(), dev: dir.into(), size: size.parse().ok()? });
-        }
-        #[cfg(feature = "fake-drive")]
         if let Ok(dev) = std::env::var("CU_FAKE_DRIVE") {
             return Some(Drive { disk: dev.clone(), dev, size: 4766208 });
+        }
+        if crate::payload::STANDIN {
+            return None;
         }
         let mut blocks: Vec<_> = fs::read_dir("/sys/block").ok()?.flatten().map(|e| e.path()).collect();
         blocks.sort();
@@ -226,10 +224,6 @@ mod imp {
     }
 
     pub fn mount(d: &Drive) -> anyhow::Result<PathBuf> {
-        #[cfg(feature = "fake-drive")]
-        if fake_size(Path::new(&d.dev)).is_some() {
-            return Ok(d.dev.clone().into());
-        }
         if let Some(p) = mount_point(d) {
             return Ok(p);
         }
@@ -362,11 +356,6 @@ mod imp {
     }
 
     pub fn free(root: &Path) -> u64 {
-        #[cfg(feature = "fake-drive")]
-        if let Some(size) = fake_size(root) {
-            let used: u64 = crate::files::scan(root).unwrap_or_default().iter().map(|e| extra("", e.size, None)).sum();
-            return size.saturating_sub(used);
-        }
         let c = std::ffi::CString::new(root.as_os_str().as_encoded_bytes()).unwrap();
         let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
         if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
@@ -377,10 +366,6 @@ mod imp {
 
     /// The file system's own size, which tells the storage layouts apart (layout::Layout::from_drive).
     pub fn total(root: &Path) -> u64 {
-        #[cfg(feature = "fake-drive")]
-        if let Some(size) = fake_size(root) {
-            return size;
-        }
         let c = std::ffi::CString::new(root.as_os_str().as_encoded_bytes()).unwrap();
         let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
         if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
@@ -392,10 +377,6 @@ mod imp {
     pub fn eject(d: &Drive) -> anyhow::Result<()> {
         unsafe { libc::sync() };
         let own = unmount(d)?;
-        #[cfg(feature = "fake-drive")]
-        if fake_usb().is_some() {
-            return Ok(()); // a folder has no power to turn off
-        }
         let o = Command::new("udisksctl").args(["power-off", "-b", &d.disk]).output()?;
         if !o.status.success() {
             let e = String::from_utf8_lossy(&o.stderr).trim().to_string();
@@ -430,12 +411,79 @@ mod imp {
 #[path = "storage_win.rs"]
 mod imp;
 
-pub use imp::{eject, find, free, mount, sync_dir, total};
-
 /// Windows: the copy is read back through the file system (after FlushFileBuffers); no remount.
 #[cfg(windows)]
-pub fn reread(d: &Drive) -> anyhow::Result<std::path::PathBuf> {
-    mount(d)
-}
+use imp::mount as again;
+#[cfg(not(windows))]
+use imp::reread as again;
+
+#[cfg(not(any(target_os = "linux", windows)))]
+use crate::noport as imp;
+
+pub use imp::sync_dir;
+#[cfg(all(windows, feature = "fake-drive"))]
+pub(crate) use imp::volume_number;
 #[cfg(target_os = "linux")]
-pub use imp::{drivetest, reread, root_storage};
+pub use imp::{drivetest, root_storage};
+
+// What the app calls. In test builds CU_FAKE_USB's folder stands in for the drive, on every system alike.
+
+pub fn find() -> Option<Drive> {
+    #[cfg(feature = "fake-drive")]
+    if let Some(now) = fake_usb() {
+        let (size, dir) = now.strip_prefix("flash ")?.split_once(' ')?;
+        return Some(Drive { disk: dir.into(), dev: dir.into(), size: size.parse().ok()? });
+    }
+    imp::find()
+}
+
+pub fn mount(d: &Drive) -> anyhow::Result<std::path::PathBuf> {
+    #[cfg(feature = "fake-drive")]
+    if fake_size(Path::new(&d.dev)).is_some() {
+        return Ok(d.dev.clone().into());
+    }
+    imp::mount(d)
+}
+
+/// Mounted again where the system can, so what's read next comes from the calculator.
+pub fn reread(d: &Drive) -> anyhow::Result<std::path::PathBuf> {
+    #[cfg(feature = "fake-drive")]
+    if fake_size(Path::new(&d.dev)).is_some() {
+        return Ok(d.dev.clone().into());
+    }
+    again(d)
+}
+
+pub fn free(root: &Path) -> u64 {
+    #[cfg(feature = "fake-drive")]
+    if let Some(size) = fake_size(root) {
+        let used: u64 = files::scan(root).unwrap_or_default().iter().map(|e| extra("", e.size, None)).sum();
+        return size.saturating_sub(used);
+    }
+    imp::free(root)
+}
+
+/// The file system's own size, which tells the storage layouts apart (layout::Layout::from_drive).
+pub fn total(root: &Path) -> u64 {
+    #[cfg(feature = "fake-drive")]
+    if let Some(size) = fake_size(root) {
+        return size;
+    }
+    imp::total(root)
+}
+
+/// Err: it is still there and something holds it. One that has gone by itself (the cable was pulled once the copy was read
+/// back) needs no ejecting: "Couldn't eject" with a button that can never work helped nobody.
+pub fn eject(d: &Drive) -> anyhow::Result<()> {
+    #[cfg(feature = "fake-drive")]
+    if fake_usb().is_some() {
+        return Ok(()); // a folder has no power to turn off
+    }
+    imp::eject(d).or_else(|e| {
+        if imp::find().is_some_and(|now| now.dev == d.dev) {
+            return Err(e);
+        }
+        crate::log::line(&format!("eject: {e}; the drive has gone by itself"));
+        Ok(())
+    })
+}

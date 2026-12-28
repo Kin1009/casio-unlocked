@@ -1270,8 +1270,11 @@ impl Window {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct DispatchEventResult {
+/// What became of an event. (Casio Unlocked patch: pub, as the public dispatch_event returns it; src/ui_hands.rs.)
+pub struct DispatchEventResult {
+    /// Nothing stopped it on its way.
     pub propagate: bool,
+    /// The window's own answer to it is not wanted.
     pub default_prevented: bool,
 }
 

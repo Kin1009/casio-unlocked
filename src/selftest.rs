@@ -693,6 +693,87 @@ fn safety_checks(check: &mut dyn FnMut(&str, bool, String)) {
     let late = reopen::<()>(Duration::from_millis(20), Duration::from_millis(5), &mut || Err(gone()));
     check("usb: reopening after the erase goes on until the calc opens, then gives up in time", r == Ok(5) && late.is_err(), String::new());
 
+    // --- a try that breaks off before the write is made again by itself (Windows errors 55 and 121 in the install logs), on
+    // one calculator that stays the same over all tries, with what it had left to say
+    {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+        /// Its transfer number "breaks" fails: the USB side of it, not the calc.
+        struct Cable {
+            calc: Rc<RefCell<MockCalc>>,
+            n: Rc<Cell<usize>>,
+            breaks: usize,
+        }
+        impl Cable {
+            fn ok(&self) -> R<()> {
+                self.n.set(self.n.get() + 1);
+                if self.n.get() == self.breaks { Err(Fail::Gone("SCSI C2: Windows error 121".into())) } else { Ok(()) }
+            }
+        }
+        impl Transport for Cable {
+            fn write(&mut self, d: &[u8]) -> R<()> {
+                self.ok()?;
+                self.calc.borrow_mut().write(d)
+            }
+            fn read(&mut self, n: usize, t: Duration) -> R<Vec<u8>> {
+                self.ok()?;
+                self.calc.borrow_mut().read(n, t)
+            }
+            fn reconnect(&mut self) -> R<()> {
+                self.calc.borrow_mut().reconnect()
+            }
+            fn drain(&mut self) -> R<usize> {
+                self.calc.borrow_mut().drain()
+            }
+        }
+        // (opens that fail with 55 first, the transfer that breaks with 121, bytes nobody had fetched)
+        let run = |closed: u32, breaks: usize, left: &[u8]| {
+            let mut m = calc(b"02.00.0000");
+            m.flasher_running = false;
+            m.left_over(left);
+            let (m, n) = (Rc::new(RefCell::new(m)), Rc::new(Cell::new(0)));
+            let (mut opens, mut msgs) = (0, vec![]);
+            let mut open = || {
+                opens += 1;
+                if opens <= closed {
+                    return Err(Fail::Gone("can't open the calculator (Windows error 55; run as administrator)".into()));
+                }
+                // A calc that was asked to come back does so without us too: with the flasher running, its first ACK said.
+                let mut c = m.borrow_mut();
+                if c.reconnect().is_ok() {
+                    c.flasher_running = true;
+                }
+                drop(c);
+                Ok(Cable { calc: m.clone(), n: n.clone(), breaks })
+            };
+            crate::device::tries(Job::plain(Action::Jailbreak), &mut open, &mut || true, &mut |x| msgs.push(x));
+            let whole = m.borrow().regions == [OS];
+            (opens, whole, msgs.pop())
+        };
+        let done = Some(Msg::Done(Action::Jailbreak, Kit::M875));
+        let r = run(2, 0, b"");
+        check("tries: error 55 at opening, twice: the third try writes", r == (3, true, done.clone()), format!("{r:?}"));
+        let r = run(9, 0, b"");
+        check("tries: error 55 every time: four tries, then it says so", r.0 == 4 && !r.1 && matches!(&r.2, Some(Msg::Failed(Why::Before, s)) if s.contains("error 55")), format!("{r:?}"));
+        // At the start, in the upload, in the read-back: whatever the calc had answered is still there for the next try.
+        for at in [2, 3, 4, 7, 12] {
+            let r = run(0, at, b"");
+            check(&format!("tries: error 121 at transfer {at}: the next try writes"), r == (2, true, done.clone()), format!("{r:?}"));
+        }
+        for left in [&ack()[..], &nak04(), &simple(0x06, 0x07), b"\x02501", &[0u8; 300]] {
+            let r = run(0, 0, left);
+            // (NAK 04 is what the OS ERROR screen says. An ACK can't be told from the right answer: every answer is one behind, up to
+            // "last flasher packet: calc answered 0600070", and the next try starts clean.)
+            let fine = if left == nak04() { !r.1 && matches!(r.2, Some(Msg::Failed(Why::OsError, _))) } else { r.1 && r.2 == done };
+            check(&format!("tries: {:?} left over from an earlier session: {}", show(&left[..left.len().min(6)]), if left == nak04() { "taken for OS ERROR, nothing written" } else { "dropped, the write goes on" }), fine, format!("{r:?}"));
+        }
+    }
+
+    // --- ejecting a drive that has gone by itself is no error
+    let gone_drive = crate::storage::Drive { dev: if cfg!(windows) { "?:".into() } else { "/dev/casio-unlocked-gone".into() }, disk: "/dev/casio-unlocked-gone".into(), size: 0 };
+    let r = crate::storage::eject(&gone_drive).map_err(|e| e.to_string());
+    check("eject: the cable was pulled after the copy: nothing to eject, no error", r.is_ok(), format!("{r:?}"));
+
     // --- one job at a time
     if let Some(a) = hold::one() {
         let second = hold::one().is_some();
@@ -1133,7 +1214,8 @@ fn cgplus_checks(check: &mut dyn FnMut(&str, bool, String)) {
     check("cg100+: no internet: the download fails, nothing is left behind", r.is_err() && !cache.join(&f.sha256).exists() && fs::read_dir(&cache).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".part")), format!("{r:?}"));
     // Real downloads need curl, which Wine hasn't.
     if std::process::Command::new("curl").arg("--version").stdout(std::process::Stdio::null()).status().is_ok_and(|s| s.success()) {
-        let url = |n: &str| format!("file://{}", web.join(n).display());
+        // (Windows: file:///C:/...)
+        let url = |n: &str| format!("file:///{}", web.join(n).display().to_string().replace('\\', "/").trim_start_matches('/'));
         fs::write(web.join("bad"), &bad).unwrap();
         fs::write(web.join("short"), &b1[1].1[..1000]).unwrap();
         fs::write(web.join("good"), &b1[1].1).unwrap();

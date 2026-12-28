@@ -1066,16 +1066,26 @@ pub fn finish(root: &Path, plan: &Plan, progress: &mut dyn FnMut(u64, u64)) -> R
 }
 
 /// Test builds: `casio-unlocked copytest FOLDER` puts the app's own CG100+, then a game, on a mounted drive
-/// (tools/usb-drive-test.py: one that takes no transfer over 4 KiB from Linux, as CASIO's OS does).
+/// (tools/usb-drive-test.py: one that takes no transfer over 4 KiB from Linux, as CASIO's OS does). "stop": before this
+/// change to the drive "pull" is called (tools/drive-test.py: the drive goes away there).
 #[cfg(feature = "fake-drive")]
-pub fn copytest(root: &Path) -> i32 {
+pub fn copytest(root: &Path, stop: Option<usize>, pull: &mut dyn FnMut()) -> i32 {
     let t0 = std::time::Instant::now();
     let l = built_in();
     let on = OnCalc::default();
     let free = storage::free(root);
     let p = plan(&l, &picks(&l, &on, false, free), &on, false, false);
     let data = gather(Path::new("/nonexistent"), &p).expect("all files are in the app");
-    let r = put(root, free, &p, &data, &mut || Ok(()), &mut |_, _| {}).map_err(|e| format!("{e:?}"));
+    let mut at = 0;
+    let mut step = || {
+        at += 1;
+        if Some(at) == stop {
+            pull();
+        }
+        Ok(())
+    };
+    let r = put(root, free, &p, &data, &mut step, &mut |_, _| {}).map_err(|e| format!("{e:?}"));
+    println!("changes to the drive: {at}");
     println!("CG100+: {} files, {} bytes: {r:?} after {:.1} s", p.want.len(), data.iter().map(Vec::len).sum::<usize>(), t0.elapsed().as_secs_f32());
     let game = [storage::Copy { name: "CGDoom.g3a".into(), data: payload::get("CGDoom.g3a").expect("in the app") }];
     let g = storage::copy_all(root, &game, &mut |_, _| {}).map_err(|e| format!("{e:#}"));
