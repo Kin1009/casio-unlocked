@@ -298,7 +298,7 @@ pub fn plan(root: &Path, items: &[Item]) -> Result<Vec<Copy>, String> {
             let low = name.to_lowercase();
             // On the calculator already (or in this copy already), the same bytes: nothing to do.
             let on_drive = have.iter().any(|(n, s)| n.to_lowercase() == low && *s == it.data.len() as u64)
-                && fs::read(root.join(DIR).join(&name)).is_ok_and(|d| d == it.data);
+                && crate::files::read_drive(&root.join(DIR).join(&name)).is_ok_and(|d| d == it.data);
             let in_copy = out.iter().any(|c| c.name.to_lowercase() == format!("{}/{low}", DIR.to_lowercase()) && c.data == it.data);
             if on_drive || in_copy {
                 name.clear();
@@ -355,7 +355,7 @@ pub fn cli(args: &[String]) -> i32 {
         return 2;
     };
     let root = Path::new(dir);
-    let fmt = format_for(fs::read(root.join("CGOS.g3a")).ok().as_deref());
+    let fmt = format_for(crate::files::read_drive(&root.join("CGOS.g3a")).ok().as_deref());
     println!("format: {}", if fmt == Format::Folder { "folder" } else { "cudb" });
     let mut items = vec![];
     let mut bad = 0;

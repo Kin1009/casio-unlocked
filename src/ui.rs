@@ -28,6 +28,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
+#[cfg(feature = "fake-drive")]
+#[path = "ui_hands.rs"]
+mod hands;
 #[path = "ui_look.rs"]
 mod look;
 #[path = "ui_open.rs"]
@@ -3133,6 +3136,8 @@ impl Installer {
 
 impl Render for Installer {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(feature = "fake-drive")]
+        hands::new_frame();
         if self.step == Step::MyFiles && self.error.is_none() && !self.copying {
             self.refind();
             let open = self.find_shown();
@@ -3209,6 +3214,8 @@ pub fn run() {
                 })
             });
         });
+        #[cfg(feature = "fake-drive")]
+        hands::start(window.into(), cx);
         cx.on_window_closed(|cx| {
             log::line("window closed");
             log::send("closed", true);

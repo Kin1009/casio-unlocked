@@ -1,6 +1,6 @@
 [package]
 name = "casio-unlocked"
-version = "2.0.2"
+version = "2.0.4"
 edition = "2024"
 description = "fx-CG100 jailbreak installer"
 license = "LGPL-3.0-or-later"
@@ -54,6 +54,13 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = true
+
+# For tests (.github/workflows/ci.yml): the same code, built in minutes instead of a quarter of an hour. Never for people.
+[profile.ci]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 16
 
 [patch.crates-io]
 # xattr 0.2.3 (via gpui -> zed-async-tar) uses libc::ENOATTR, gone from libc 0.2.190. Linux value is ENODATA.

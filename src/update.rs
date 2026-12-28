@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 pub const LATEST: &str = "https://github.com/PointOfPressure/casio-unlocked/releases/latest/download/latest.json";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// latest.json's key for this build.
-pub const PLATFORM: &str = if cfg!(windows) { "windows-x86_64" } else { "linux-x86_64" };
+pub const PLATFORM: &str = if cfg!(windows) { "windows-x86_64" } else if cfg!(target_os = "linux") { "linux-x86_64" } else { "none" };
 /// The exe inside the archive.
 const EXE: &str = if cfg!(windows) { "casio-unlocked.exe" } else { "casio-unlocked" };
 /// Nothing we publish comes near this; a bigger number in latest.json is a mistake.

@@ -621,7 +621,7 @@ pub fn read_calc(root: &Path, core: Option<&[u8]>, loader: Option<&[u8]>) -> OnC
         set: core.and_then(core_set),
         parts: cgp.filter_map(|e| part_head(&head(&e.name), e.size).map(|(s, w)| (e.name.clone(), s, w))).collect(),
         core: core.map(|d| (payload::sha256_hex(d), whole_addin(d))),
-        record: fs::read(root.join(RECORD)).ok().map(|d| Record::parse(&String::from_utf8_lossy(&d))),
+        record: files::read_drive(&root.join(RECORD)).ok().map(|d| Record::parse(&String::from_utf8_lossy(&d))),
         loader: loader.map(payload::sha256_hex),
         files: files.into_iter().map(|e| (e.name, e.size)).collect(),
     }
@@ -982,15 +982,14 @@ pub fn put(root: &Path, free: u64, plan: &Plan, data: &[Vec<u8>], step: &mut dyn
         free += gone;
     }
     let mut write = |to: &Path, d: &[u8], step: &mut dyn FnMut() -> io::Result<()>| -> io::Result<()> {
-        use std::io::Write;
         if let Some(dir) = to.parent() {
             fs::create_dir_all(dir)?;
         }
         step()?;
-        let mut f = fs::File::create(to)?;
+        let mut f = files::create_drive(to)?;
         for c in d.chunks(256 << 10) {
             step()?;
-            f.write_all(c)?;
+            files::write_calc(&mut f, c)?;
             f.sync_data()?;
             done += c.len() as u64 * WRITE;
             progress(done, total);
@@ -1001,7 +1000,7 @@ pub fn put(root: &Path, free: u64, plan: &Plan, data: &[Vec<u8>], step: &mut dyn
         let to = root.join(&f.name);
         if f.name == LOADER && to.exists() {
             step()?;
-            fs::copy(&to, root.join("mpm.bin.bak"))?;
+            files::write_drive(&root.join("mpm.bin.bak"), &files::read_drive(&to)?)?;
         }
         step()?;
         fs::rename(tmp, &to)
@@ -1067,6 +1066,36 @@ pub fn finish(root: &Path, plan: &Plan, progress: &mut dyn FnMut(u64, u64)) -> R
     write_record(root, &plan.record).map_err(|e| e.to_string())?;
     storage::sync_dir(root);
     Ok(())
+}
+
+/// Test builds: `casio-unlocked copytest FOLDER` puts the app's own CG100+, then a game, on a mounted drive
+/// (tools/usb-drive-test.py: one that takes no transfer over 4 KiB from Linux, as CASIO's OS does). "stop": before this
+/// change to the drive "pull" is called (tools/drive-test.py: the drive goes away there).
+#[cfg(feature = "fake-drive")]
+pub fn copytest(root: &Path, stop: Option<usize>, pull: &mut dyn FnMut()) -> i32 {
+    let t0 = std::time::Instant::now();
+    let l = built_in();
+    let on = OnCalc::default();
+    let free = storage::free(root);
+    let p = plan(&l, &picks(&l, &on, false, free), &on, false, false);
+    let data = gather(Path::new("/nonexistent"), &p).expect("all files are in the app");
+    let mut at = 0;
+    let mut step = || {
+        at += 1;
+        if Some(at) == stop {
+            pull();
+        }
+        Ok(())
+    };
+    let r = put(root, free, &p, &data, &mut step, &mut |_, _| {}).map_err(|e| format!("{e:?}"));
+    println!("changes to the drive: {at}");
+    println!("CG100+: {} files, {} bytes: {r:?} after {:.1} s", p.want.len(), data.iter().map(Vec::len).sum::<usize>(), t0.elapsed().as_secs_f32());
+    let game = [storage::Copy { name: "CGDoom.g3a".into(), data: payload::get("CGDoom.g3a").expect("in the app") }];
+    let g = storage::copy_all(root, &game, &mut |_, _| {}).map_err(|e| format!("{e:#}"));
+    println!("game: {g:?}");
+    let back = finish(root, &p, &mut |_, _| {});
+    println!("read back: {back:?}");
+    (r.is_err() || g.is_err() || back.is_err()) as i32
 }
 
 /// The bytes of everything in the plan, checked. Err: one that isn't here (it was fetched before this).

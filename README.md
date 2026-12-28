@@ -79,7 +79,7 @@ CASIO's flasher, the add-in menu, and the apps it offers (CG100+, CGDoom with th
 and others, each under its own authors' terms). None of that is ours to publish as source, so **`payload/` is
 left out here**.
 
-To compile without it (CI, code checks, pull requests), `tools/stub-payload.sh` writes empty payload files. That
+To compile without it (CI, code checks, pull requests), `tools/stub-payload.py` writes empty payload files. That
 build can't flash or copy anything: every file fails its SHA-256 check.
 
 For a working build, put the inputs under `ref/` at the paths `tools/pack-payload.sh` names (the OS images, the
@@ -145,7 +145,7 @@ reproduces each part.
 - `src/update.rs`: the app's own update (`latest.json`, SHA-256 check, swap, restart).
 - `src/selftest.rs`: every job against the mock calculator, plus the OS images' CASIO checksums.
 - `src/ui.rs`: the window. `src/log.rs`: `casio-unlocked.log`. `src/calclog.rs`: the calculator's error log (CG100P.LOG), sent, then emptied.
-- `tools/`: `make-dist.sh` (both builds and selftests), `pack-payload.sh`, `stub-payload.sh`, `mkpatch.py` (the
+- `tools/`: `make-dist.sh` (both builds and selftests), `pack-payload.sh`, `stub-payload.py`, `mkpatch.py` (the
   stock-OS patch), `make-storage-patch.py` (the 15 MB storage unlock), `release.sh`, `export-public.sh` (how this repo is made from the private tree).
 
 ## Contributing

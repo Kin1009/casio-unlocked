@@ -479,13 +479,13 @@ pub struct Have {
 
 pub fn read_drive(root: &Path) -> Have {
     let dir = root.join(DIR);
-    let index = fs::read(dir.join(INDEX)).ok();
+    let index = crate::files::read_drive(&dir.join(INDEX)).ok();
     let mut files = vec![];
     if let Ok(rd) = fs::read_dir(&dir) {
         for e in rd.flatten() {
             let n = e.file_name().to_string_lossy().to_uppercase();
             if n != INDEX && e.path().is_file() {
-                files.push((n, fs::read(e.path()).unwrap_or_default()));
+                files.push((n, crate::files::read_drive(&e.path()).unwrap_or_default()));
             }
         }
     }

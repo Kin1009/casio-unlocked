@@ -41,7 +41,9 @@ def required(p):
 
 def title(p):
     """The words beside the tick."""
-    return f"CG100+ in {p['title']}" if p.get("language") else "Exact Maths (giac)" if p["file"] == "CGGIAC.CGP" else p["title"]
+    if p["file"] == "CGCAS.CGP":
+        return "Extra CAS app (most don't need it)"
+    return f"CG100+ in {p['title']}" if p.get("language") else "Exact answers" if p["file"] == "CGGIAC.CGP" else p["title"]
 
 
 def load(*p):
@@ -134,10 +136,17 @@ def make(build, date, news, entry):
             sys.exit(f"cgplus-list.py: {p['file']} isn't a part of this build")
         # What is only for the 15 MB storage is ticked there (PARTS-FORMAT.md, giac).
         q = {"id": ident(p["file"]), "title": title(p), "about": p["about"], "needed": required(p),
-             "on": p["default"] or "storage" in p, "needs": [ident(n) for n in p.get("needs", [])], "files": files(p)}
+             "on": (p["default"] or "storage" in p) and p["file"] != "CGCAS.CGP", "needs": [ident(n) for n in p.get("needs", [])], "files": files(p)}
         if p.get("subject"):
             q.update(subject=p["subject"], level=p["level"], boards=p["boards"])
         parts.append(q)
+    # giac is an engine and no choice: people took it for a second CAS (27 Dec 2026). It comes with A-level Maths, without a row of its own.
+    # The CAS app goes last: A-level Maths does algebra with letters by itself, and people thought they had to have it.
+    maths = next((q for q in parts if q["id"] == "cgmaths"), {})
+    for q in parts:
+        if q["id"] == "cggiac" and "subject" in maths:
+            q.update({k: maths[k] for k in ("subject", "level", "boards")})
+    parts.sort(key=lambda q: q["id"] == "cgcas")
     return {"version": pj["version"], "date": date, "news": list(news), "parts": parts}
 
 

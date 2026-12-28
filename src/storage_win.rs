@@ -70,11 +70,17 @@ fn casio_disks() -> Vec<(u32, u32)> {
     out
 }
 
-fn volume_number(letter: char) -> Option<u32> {
+pub(crate) fn volume_number(letter: char) -> Option<u32> {
     let h = open(&format!("\\\\.\\{letter}:"), 0)?;
     let n = device_number(h);
     unsafe { CloseHandle(h) };
     n
+}
+
+/// Test builds: the letter of a virtual disk that stands in for the calculator (tools/drive-test.py). Windows calls such a disk
+/// fixed and there is no CASIO behind it; everything else about it is looked at as always.
+fn stands_in(letter: char) -> bool {
+    cfg!(feature = "fake-drive") && std::env::var("CU_FAKE_DRIVE").is_ok_and(|d| d.starts_with(letter))
 }
 
 pub fn find() -> Option<Drive> {
@@ -86,7 +92,7 @@ pub fn find() -> Option<Drive> {
         }
         let letter = (b'A' + b as u8) as char;
         let root = wide(&format!("{letter}:\\"));
-        if unsafe { GetDriveTypeW(root.as_ptr()) } != 2 {
+        if !stands_in(letter) && (crate::payload::STANDIN || unsafe { GetDriveTypeW(root.as_ptr()) } != 2) {
             continue; // DRIVE_REMOVABLE
         }
         let mut fs = [0u16; 32];
@@ -105,7 +111,7 @@ pub fn find() -> Option<Drive> {
             continue;
         }
         // Prefer proof it is the calc; fall back to size + FAT if Windows hides the USB parent.
-        let is_casio = match volume_number(letter) {
+        let is_casio = stands_in(letter) || match volume_number(letter) {
             Some(n) => casio.iter().any(|(d, _)| *d == n) || casio.is_empty(),
             None => casio.is_empty(),
         };

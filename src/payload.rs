@@ -36,6 +36,10 @@ const FILES: &[(&str, &[u8])] = &[
     zst!("os-2.20-cu-876-storage.bin.patch"),
 ];
 
+/// The files in this build are made up (tools/stub-payload.py): it runs its tests, and refuses every real calculator.
+pub const STANDIN: bool = cfg!(standin);
+pub const STANDIN_SAYS: &str = "This build has made-up files in place of the real ones (tools/stub-payload.py), so it doesn't open a calculator.";
+
 /// CG100+'s own files, whichever payload/ holds (build.rs).
 const CGPLUS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/cgplus_files.rs"));
 

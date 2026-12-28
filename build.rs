@@ -3,7 +3,7 @@
 fn cgplus_files() {
     let root = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let mut names: Vec<String> = std::fs::read_dir(root.join("payload"))
-        .expect("payload/ is missing: tools/pack-payload.sh or tools/stub-payload.sh")
+        .expect("payload/ is missing: tools/pack-payload.sh or tools/stub-payload.py")
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok()?.strip_suffix(".zst").map(str::to_string))
         .filter(|n| (n.starts_with("CGOS") && n.ends_with(".g3a")) || (n.starts_with("CG") && n.ends_with(".CGP") && n != "CGEACT.CGP"))
@@ -19,6 +19,11 @@ fn cgplus_files() {
 
 fn main() {
     cgplus_files();
+    // tools/stub-payload.py: made-up files. A build with them is for tests and never opens a calculator (payload::STANDIN).
+    println!("cargo:rustc-check-cfg=cfg(standin)");
+    if std::path::Path::new("payload/STANDIN").exists() {
+        println!("cargo:rustc-cfg=standin");
+    }
     println!("cargo:rerun-if-changed=assets/windows/app.rc");
     println!("cargo:rerun-if-changed=assets/windows/app.manifest");
     println!("cargo:rerun-if-changed=assets/icon.ico");
