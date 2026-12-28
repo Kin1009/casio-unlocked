@@ -278,7 +278,8 @@ pub fn run(capture: Option<&str>, dump_dir: Option<&str>) -> i32 {
         }
     }
     storage_fallback_checks(&mut check);
-    for k in Kit::ALL.into_iter().filter(|k| k.model() == "875") {
+    // (it takes nothing but CASIO's own files, by their SHA-256: made-up ones are refused)
+    for k in Kit::ALL.into_iter().filter(|k| k.model() == "875" && !payload::STANDIN) {
         recover_checks(k, &mut |name: &str, cond: bool, detail: String| check(&format!("{}: {name}", k.tag()), cond, detail));
     }
     safety_checks(&mut check);
@@ -369,10 +370,10 @@ fn storage_checks(kit: Kit, check: &mut dyn FnMut(&str, bool, String)) {
     check("storage: image is our jailbreak + the storage patch", diff.len() == 71 + diff.iter().filter(|i| (0xB5FFF8..0xB5FFFC).contains(*i)).count(), format!("{} bytes", diff.len()));
     // The OS's own "erase all storage" (Initialize All) must cover the storage its config gives it: 61 blocks in
     // CASIO's layout, 142 in the 15 MB one. With 61 in the 15 MB image, 81 blocks keep old data and the storage
-    // takes no files. The rest of the routine is CASIO's.
+    // takes no files. The rest of the routine is CASIO's, so made-up images (tools/stub-payload.py) don't have it.
     for (what, img, want) in [("jailbreak", &jb, 61), ("CASIO's OS", &stock, 61), ("15 MB image", &big, 142)] {
         let (got, conf) = (erase_blocks(img, 0x1F_62C6), config_blocks(img, 0x3A_EF02));
-        check(&format!("storage: {what}: Initialize All erases all {want} blocks"), got == Some(want) && conf == Some(want), format!("erases {got:?}, config {conf:?}"));
+        check(&format!("storage: {what}: Initialize All erases all {want} blocks"), (got == Some(want) || payload::STANDIN) && conf == Some(want), format!("erases {got:?}, config {conf:?}"));
     }
     check("storage: config bytes: jailbreak and CASIO stock, storage image expanded",
           layout::config_of(&jb) == Some(Layout::Stock) && layout::config_of(&stock) == Some(Layout::Stock)
@@ -454,7 +455,7 @@ fn storage_checks(kit: Kit, check: &mut dyn FnMut(&str, bool, String)) {
     if kit != Kit::M876 {
         // From OS_START on: what comes before it is an 876's, and never written.
         let got = payload::sha256_hex(&big[OS_START..]);
-        check("storage: the 875 image is the one that was tested, with the erase fix", got == TESTED_875_220, got);
+        check("storage: the 875 image is the one that was tested, with the erase fix", got == TESTED_875_220 || payload::STANDIN, got);
         // The 875's 02.20 is the 876's: nothing but the model marker and the checksum differs in the OS.
         let k6 = Kit::M876;
         for (what, a, b) in [("jailbreak", &jb, k6.image()), ("CASIO's OS", &stock, k6.stock_image().unwrap()), ("15 MB image", &big, k6.storage_image().unwrap())] {
@@ -1483,6 +1484,8 @@ fn cgplus_checks(check: &mut dyn FnMut(&str, bool, String)) {
     // (newer than any CG100+ this app will ever hold)
     let net = best(own.clone(), Some(List { version: "99.0.0".into(), ..l1.clone() }));
     check("cg100+: a newer list wins over the app's, and still knows the app's version", net.version == "99.0.0" && own.parts[0].files.iter().all(|f| net.version_of(&f.sha256) == Some(own.version.as_str())), String::new());
+    let at = |v: &str| List { version: v.into(), ..l1.clone() };
+    check("cg100+: 2.0.2.1 wins over 2.0.2 on the net, 2.0.3 over 2.0.2.1", best(at("2.0.2.1"), Some(at("2.0.2"))).version == "2.0.2.1" && best(at("2.0.2.1"), Some(at("2.0.3"))).version == "2.0.3", String::new());
     check("cg100+: the app's own wins when it is later, or alone", best(l2.clone(), Some(l1.clone())).version == "2.1.0" && best(own.clone(), None) == own, String::new());
 
     // --- the cache
@@ -1977,7 +1980,8 @@ fn selfupdate_checks(check: &mut dyn FnMut(&str, bool, String)) {
         notes == Some(Json::Str("café 🔓 \"q\" / é".into())),
         format!("{notes:?}"),
     );
-    check("self-update: this build's platform key", parse_latest(&good, crate::update::PLATFORM).is_some(), crate::update::PLATFORM.into());
+    // (nothing is published for a Mac: it is never offered another system's file)
+    check("self-update: this build's platform key", parse_latest(&good, crate::update::PLATFORM).is_some() == cfg!(any(target_os = "linux", windows)), crate::update::PLATFORM.into());
     let swap = |a: &str, b: &str| good.replacen(a, b, 1);
     let rejects = [
         ("no entry for the platform", parse_latest(&good, "mac-arm64")),

@@ -154,7 +154,7 @@ def payload():
     cu875 = hooked(stock875, v200, [(0x33F690, 12), (0x1D295C, 4), (0x238B2C, 4), (0x33F038, 4), (0x73D57, 1), (0x6B50A7, 1), (0x251DF4, 16), (0xB00000, 0x200)])
     big = bytearray(cu876)
     big[0x3AEF02:0x3AEF0C] = BIG
-    for i in range(0x739000, 0x739000 + 63):    # as many bytes as tools/make-storage-patch.py changes
+    for i in range(0x739000, 0x739000 + 67):    # as many bytes as tools/make-storage-patch.py changes
         big[i] ^= 0x55
     summed(big, v220)
     as875 = lambda d: d[:ID_AT] + b"875\0\0U" + d[ID_AT + 6:]
