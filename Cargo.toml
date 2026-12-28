@@ -27,6 +27,8 @@ libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rusb = "0.9"
+# Shaders made when the app starts, so no Metal tools are needed to build it.
+gpui = { version = "0.2.2", default-features = false, features = ["font-kit", "runtime_shaders"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

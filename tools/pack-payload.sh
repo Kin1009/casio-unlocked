@@ -26,12 +26,16 @@ if [ "${1:-}" = cgplus ]; then
     tools/cgplus-list.py embed "$B" "$@"    # checks every file against parts.json
     mkdir -p "$R/apps"
     find payload -name 'CGOS*.g3a.zst' -delete -o -name 'CG*.CGP.zst' ! -name CGEACT.CGP.zst -delete   # (CGEACT.CGP: eActivity's)
-    sed -i -E '/  CGEACT\.CGP$/!{/  (CGOS.*\.g3a|CG.*\.CGP)$/d}' payload/SHA256SUMS payload/SIZES
+    for t in SHA256SUMS SIZES; do      # (no sed -i or stat: they differ on a Mac)
+        grep -vE '  (CGOS.*\.g3a|CG.*\.CGP)$' "payload/$t" > "payload/$t.new" || true
+        grep '  CGEACT\.CGP$' "payload/$t" >> "payload/$t.new" || true
+        mv "payload/$t.new" "payload/$t"
+    done
     for f in $(tools/cgplus-list.py from); do
         cp "$B/$f" "$R/apps/$f"
         pack "apps/$f" "$f"
         echo "$(sha256sum "payload/$f.raw" | cut -d' ' -f1)  $f" >> payload/SHA256SUMS
-        echo "$(stat -c %s "payload/$f.raw")  $f" >> payload/SIZES
+        echo "$(($(wc -c < "payload/$f.raw")))  $f" >> payload/SIZES
         rm -f "payload/$f.raw"
     done
     python3 -Ic 'import json,sys; print(json.load(open(sys.argv[1]))["build"], sys.argv[2])' "$B/parts.json" "$1" | tee "$R/apps/BUILD" > payload/CGOS.info

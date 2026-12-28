@@ -348,9 +348,8 @@ fn config_blocks(img: &[u8], cfg: usize) -> Option<u32> {
     (c[0] == 0xE1 && c[1] < 0x80).then(|| u32::from(c[1]) << u32::from(c[8..10] == [0x41, 0x00]))
 }
 
-/// The 875's 15 MB 02.20 that ran on a real one (27 Dec 2026): SHA-256 from OS_START on. Filled in from
-/// the image that was flashed; until then this check fails.
-const TESTED_875_220: &str = "not filled in yet";
+/// The 875's 15 MB 02.20 that ran on a real one (27 Dec 2026): SHA-256 from OS_START on.
+const TESTED_875_220: &str = "c02fa268e65b0d9c535365314459315b83ac49f98c66347cb9636a600b14b780";
 
 /// The storage unlock's OS writes on mock calcs with the whole 32 MB of flash: what's asked, what's blanked,
 /// in which order, and everything that has to stop before the first erase.
@@ -1654,7 +1653,7 @@ fn subject_checks(check: &mut dyn FnMut(&str, bool, String)) {
     };
     // (file, title, size, needed, on, needs, subject, boards, storage)
     type P = (&'static str, &'static str, usize, bool, bool, &'static str, &'static str, &'static str, bool);
-    const PARTS: [P; 9] = [
+    const PARTS: [P; 11] = [
         ("CGPYTHON.CGP", "Python", 200_000, false, true, "", "", "", false),
         ("CGMATHS.CGP", "A-level Maths", 800_000, true, true, "", "maths", "\"aqa\",\"edexcel\"", false),
         ("CGFURTH.CGP", "Further Maths", 400_000, false, true, "\"cgmaths\"", "further", "\"aqa\",\"edexcel\",\"ocr\",\"mei\",\"all\"", false),
@@ -1663,6 +1662,8 @@ fn subject_checks(check: &mut dyn FnMut(&str, bool, String)) {
         ("CGDISC.CGP", "Discrete", 90_000, false, true, "\"cgcs\"", "further", "\"aqa\",\"all\"", false),
         ("CGAPPS.CGP", "Geometry, Financial", 120_000, false, true, "", "", "", false),
         ("CGGIAC.CGP", "giac", 3_000_000, false, true, "\"cgmaths\"", "", "", true),
+        ("CGPROB.CGP", "Prob Sim", 16_000, false, true, "", "", "", false),
+        ("CGLANGVI.CGP", "CG100+ in Vietnamese", 620_000, false, false, "", "", "", false),
         ("CGGEO.CGP", "Geography", 60_000, false, true, "", "geography", "\"aqa\"", false),
     ];
     // geo: with the later subject.
@@ -1673,7 +1674,7 @@ fn subject_checks(check: &mut dyn FnMut(&str, bool, String)) {
             format!(r#"{{"name":"{n}","size":{},"sha256":"{}","build":"{mark}","url":"https://example.org/{n}"{}}}"#, d.len(), payload::sha256_hex(d), if big { r#","storage":"big""# } else { "" })
         };
         let mut parts = vec![format!(r#"{{"id":"cgos","title":"CG100+","about":"","needed":true,"on":true,"files":[{}]}}"#, entry("CGOS.g3a", &files[1].1, set, false))];
-        for (i, p) in PARTS.iter().enumerate().filter(|(i, _)| geo || *i < 8) {
+        for (i, p) in PARTS.iter().enumerate().filter(|(i, _)| geo || PARTS[*i].0 != "CGGEO.CGP") {
             let mark = if p.8 { "GIACRUN1" } else { set };
             let d = cgp(mark, p.2, if p.8 { 99 } else { fill + i as u8 });
             let subject = if p.6.is_empty() { String::new() } else { format!(r#""subject":"{}","level":"A-level","boards":[{}],"#, p.6, p.7) };
@@ -1690,7 +1691,7 @@ fn subject_checks(check: &mut dyn FnMut(&str, bool, String)) {
         fs::write(cache.join(payload::sha256_hex(d)), d).unwrap();
     }
     let names = |l: &List| l.rows().iter().map(|r| r.id.clone()).collect::<Vec<_>>().join(" ");
-    check("subjects: one row for each, with all its parts; then what is no subject", names(&l1) == "maths further physics computing cgpython cgapps cggiac" && l1.rows()[1].parts.len() == 2 && l1.rows()[0].always && !l1.rows()[1].always, names(&l1));
+    check("subjects: one row for each, with all its parts; then what is no subject", names(&l1) == "maths further physics computing cgpython cgapps cggiac cgprob cglangvi" && l1.rows()[1].parts.len() == 2 && l1.rows()[0].always && !l1.rows()[1].always, names(&l1));
     check("subjects: a later version's subject needs no new app", names(&l2).contains("computing geography"), names(&l2));
     let bad = [t1.replacen("\"subject\":\"maths\"", "\"subject\":\"Maths = x\"", 1), t1.replacen("\"edexcel\"", "\"ed excel\"", 1)];
     check("subjects: a name that can't go in CGSUBJ.TXT is refused", bad.iter().all(|t| matches!(parse_list(t), Err(Bad::Damaged(_)))), String::new());
@@ -1706,9 +1707,9 @@ fn subject_checks(check: &mut dyn FnMut(&str, bool, String)) {
     };
     let none = OnCalc::default();
     let t = picks(&l1, &none, true, 14_000_000);
-    check("subjects: pressing on gives A-level Maths with AQA, and the rest that is no subject", show(&l1, &t) == "maths=aqa cgpython cgapps cggiac", show(&l1, &t));
+    check("subjects: pressing on gives A-level Maths with AQA, and the rest that is no subject", show(&l1, &t) == "maths=aqa cgpython cgapps cggiac cgprob", show(&l1, &t));
     let t = picks(&l1, &none, false, 4_600_000);
-    check("subjects: on 4.7 MB nothing for 15 MB is ticked", show(&l1, &t) == "maths=aqa cgpython cgapps", show(&l1, &t));
+    check("subjects: on 4.7 MB nothing for 15 MB is ticked", show(&l1, &t) == "maths=aqa cgpython cgapps cgprob", show(&l1, &t));
     let t = picks(&l1, &none, false, 1_640_000);
     check("subjects: what doesn't fit isn't ticked by itself", show(&l1, &t) == "maths=aqa cgpython", format!("{} takes {}", show(&l1, &t), l1.takes(&t, false)));
     let mut t = picks(&l1, &none, true, 14_000_000);
@@ -1752,7 +1753,7 @@ fn subject_checks(check: &mut dyn FnMut(&str, bool, String)) {
     let told = |root: &Path| fs::read_to_string(root.join(ANSWERS)).ok();
     let root = drive("life", mine);
     let r = go(&root, &l1, &t, true, 14_000_000, usize::MAX);
-    check("subjects: a first install sends what is ticked and the answers", r.is_ok() && cgps(&root) == "APPS CS DISC FURTH GIAC MATHS PHYS PYTHON" && told(&root) == l1.answers(&t) && safe(&root), format!("{r:?} {}", cgps(&root)));
+    check("subjects: a first install sends what is ticked and the answers", r.is_ok() && cgps(&root) == "APPS CS DISC FURTH GIAC MATHS PHYS PROB PYTHON" && told(&root) == l1.answers(&t) && safe(&root), format!("{r:?} {}", cgps(&root)));
     check("subjects: then it is up to date, giac's own mark and all", state(&root, &l1) == Home::Current("2.0.0".into()), format!("{:?}", state(&root, &l1)));
     // CG100+ reads the answers and deletes them.
     fs::remove_file(root.join(ANSWERS)).unwrap();
@@ -1763,7 +1764,7 @@ fn subject_checks(check: &mut dyn FnMut(&str, bool, String)) {
     set(&l1, &mut t3, "physics", false, None);
     set(&l1, &mut t3, "cgpython", false, None);
     let r = go(&root, &l1, &t3, !l1.same_subjects(&now(&root, &l1), &t3), 14_000_000, usize::MAX);
-    check("subjects: unticking takes the files off and tells CG100+; settings and own files stay", r.is_ok() && cgps(&root) == "APPS CS DISC FURTH GIAC MATHS" && told(&root).is_some_and(|s| !s.contains("physics") && s.contains("maths=edexcel")) && safe(&root), format!("{r:?} {}", cgps(&root)));
+    check("subjects: unticking takes the files off and tells CG100+; settings and own files stay", r.is_ok() && cgps(&root) == "APPS CS DISC FURTH GIAC MATHS PROB" && told(&root).is_some_and(|s| !s.contains("physics") && s.contains("maths=edexcel")) && safe(&root), format!("{r:?} {}", cgps(&root)));
     fs::remove_file(root.join(ANSWERS)).unwrap();
     let mut t4 = now(&root, &l1);
     set(&l1, &mut t4, "cgpython", true, None);
@@ -1776,16 +1777,16 @@ fn subject_checks(check: &mut dyn FnMut(&str, bool, String)) {
     let t5 = now(&root, &l2);
     check("subjects: a new one is offered at the update, not ticked", state(&root, &l2) == Home::Update(Some("2.0.0".into())) && asks(&l2, &on, true) && new == ["geography"] && !show(&l2, &t5).contains("geography"), format!("{new:?} {}", show(&l2, &t5)));
     let r = go(&root, &l2, &t5, !l2.same_subjects(&now(&root, &l2), &t5), 14_000_000, usize::MAX);
-    check("subjects: an update keeps the choice and leaves the calculator's own list alone", r.is_ok() && cgps(&root) == "APPS CS DISC FURTH GIAC MATHS PYTHON" && told(&root).is_none() && show(&l2, &now(&root, &l2)) == show(&l2, &t5) && safe(&root), format!("{r:?} {}", cgps(&root)));
+    check("subjects: an update keeps the choice and leaves the calculator's own list alone", r.is_ok() && cgps(&root) == "APPS CS DISC FURTH GIAC MATHS PROB PYTHON" && told(&root).is_none() && show(&l2, &now(&root, &l2)) == show(&l2, &t5) && safe(&root), format!("{r:?} {}", cgps(&root)));
     check("subjects: and it isn't offered again", !asks(&l2, &look(&root).plus, true), String::new());
 
     // --- other ways a calculator can come
     let by_hand: Vec<(&str, &[u8])> = f1.iter().filter(|f| !["CGPHYS.CGP", "CGGIAC.CGP"].contains(&f.0)).map(|(n, d)| (*n, d.as_slice())).collect();
     let root = drive("hand", &[mine, &by_hand].concat());
     let h = now(&root, &l1);
-    check("subjects: put on by hand: what is there is ticked, no board is guessed, and the page comes once for what is not", show(&l1, &h) == "maths=? further=? computing cgpython cgapps cggiac" && asks(&l1, &look(&root).plus, true) && state(&root, &l1) == Home::Current("2.0.0".into()), show(&l1, &h));
+    check("subjects: put on by hand: what is there is ticked, no board is guessed, and the page comes once for what is not", show(&l1, &h) == "maths=? further=? computing cgpython cgapps cggiac cgprob cglangvi" && asks(&l1, &look(&root).plus, true) && state(&root, &l1) == Home::Current("2.0.0".into()), show(&l1, &h));
     let r = go(&root, &l2, &now(&root, &l2), false, 14_000_000, usize::MAX);
-    check("subjects: updated from there: the boards stay unknown, CG100+ is told nothing", r.is_ok() && told(&root).is_none() && show(&l2, &now(&root, &l2)) == "maths=? further=? computing cgpython cgapps cggiac", show(&l2, &now(&root, &l2)));
+    check("subjects: updated from there: the boards stay unknown, CG100+ is told nothing", r.is_ok() && told(&root).is_none() && show(&l2, &now(&root, &l2)) == "maths=? further=? computing cgpython cgapps cggiac cgprob cglangvi", show(&l2, &now(&root, &l2)));
     let old_part = cgp("0000aaaa", 5_000, 3);
     let root = drive("sci", &[mine, &by_hand, &[("CGSCI.CGP", old_part.as_slice())]].concat());
     let r = go(&root, &l2, &now(&root, &l2), false, 14_000_000, usize::MAX);
@@ -1795,7 +1796,7 @@ fn subject_checks(check: &mut dyn FnMut(&str, bool, String)) {
     let mut l1k = l1.clone();
     l1k.known.push((payload::sha256_hex(&one), "1.0.2".into()));
     let root = drive("v102", &[mine, &[("mpm.bin", own), ("CGOS.g3a", &one)]].concat());
-    check("subjects: from 1.0.2 the question comes once", state(&root, &l1k) == Home::Update(Some("1.0.2".into())) && asks(&l1k, &look(&root).plus, true) && show(&l1k, &now(&root, &l1k)) == "maths=aqa cgpython cgapps cggiac", String::new());
+    check("subjects: from 1.0.2 the question comes once", state(&root, &l1k) == Home::Update(Some("1.0.2".into())) && asks(&l1k, &look(&root).plus, true) && show(&l1k, &now(&root, &l1k)) == "maths=aqa cgpython cgapps cggiac cgprob", String::new());
 
     // --- 4.7 MB: what doesn't fit is refused before anything changes
     let stock = apps::look_sized(&drive("small", mine), 1_800_000, STOCK_BYTES);
