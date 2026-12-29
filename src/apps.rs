@@ -8,7 +8,7 @@ use crate::myfiles::{self, Format};
 use crate::payload::{self, APPS, Menu};
 use crate::storage::{self, Copy};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The drive as the Apps step sees it, read once when it shows up.
 #[derive(Clone, Debug)]
@@ -56,6 +56,13 @@ fn all_names() -> impl Iterator<Item = &'static str> {
     std::iter::once("mpm.bin").chain(APPS.iter().flat_map(|a| a.files.iter().copied()))
 }
 
+/// eActivity's part under its other name (with or without a dot), as an older version put it there: its path and size.
+fn old_eact(root: &Path) -> Option<(PathBuf, u64)> {
+    let p = root.join(cgplus::other_name(payload::EACT_PART)?);
+    let n = fs::metadata(&p).ok()?.len();
+    Some((p, n))
+}
+
 /// Reads the drive: free space, which menu, which of our files are there and whether they're current.
 pub fn look(root: &Path, free: u64) -> Look {
     look_sized(root, free, storage::total(root))
@@ -75,6 +82,12 @@ pub fn look_sized(root: &Path, free: u64, total: u64) -> Look {
         // Only read a file back when its size already matches one of ours.
         let same = name != "mpm.bin" && m.len() == payload::size(name) && files::read_drive(&root.join(name)).ok().zip(payload::get(name).ok()).is_some_and(|(a, b)| a == b);
         have.push((name, m.len(), same));
+    }
+    // Only eActivity's part under its other name: that copy's room is the new one's (install_all).
+    if have.iter().all(|h| h.0 != payload::EACT_PART)
+        && let Some(m) = old_eact(root)
+    {
+        have.push((payload::EACT_PART, m.1, false));
     }
     let old_loader = on_drive.as_deref().is_some_and(payload::old_loader);
     let cgos = files::read_drive(&root.join(cgplus::CORE)).ok();
@@ -145,7 +158,7 @@ pub fn install(root: &Path, free: u64, list: &[(&str, &str)], progress: &mut dyn
 /// The apps, then the person's own files (into "My files", or \CUDB\ for a CG100+ from before 1.0.3, as the
 /// items were converted: src/myfiles.rs), with one space check for both before anything is written. Returns how
 /// many of the files were copied (ones already there are left out).
-pub fn install_all(root: &Path, free: u64, list: &[(&str, &str)], mine: &[crate::cudb::Item], progress: &mut dyn FnMut(usize, usize)) -> Result<usize, Fail> {
+pub fn install_all(root: &Path, mut free: u64, list: &[(&str, &str)], mine: &[crate::cudb::Item], progress: &mut dyn FnMut(usize, usize)) -> Result<usize, Fail> {
     use crate::cudb;
     let folder = mine.first().is_some_and(|i| !i.name.is_empty());
     let mine_need = match (mine.is_empty(), folder) {
@@ -159,17 +172,20 @@ pub fn install_all(root: &Path, free: u64, list: &[(&str, &str)], mine: &[crate:
         files.push(Copy { name: dst.to_string(), data });
     }
     let need = storage::bytes_needed(root, &files);
+    // An old copy of eActivity's part goes once the new one was read back, or first when both don't fit.
+    let old = old_eact(root).filter(|_| list.iter().any(|f| f.1 == payload::EACT_PART));
+    let gone = |e: &Option<(PathBuf, u64)>| e.as_ref().map_or(Ok(()), |o| fs::remove_file(&o.0)).map_err(|e| Fail::Io(e.to_string()));
     if need + mine_need > free {
-        return Err(Fail::NoSpace { need: need + mine_need, free });
-    }
-    storage::copy_all(root, &files, progress).map_err(|e| Fail::Io(e.to_string()))?;
-    // eActivity's part under its other name (with or without a dot) is an old copy, now that the new one was read back.
-    for old in list.iter().filter(|f| cgplus::eact_part(f.1)).filter_map(|f| cgplus::other_name(f.1)) {
-        match fs::remove_file(root.join(&old)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(Fail::Io(format!("{old}: {e}"))),
-            _ => {}
+        let back = old.as_ref().map_or(0, |o| storage::extra("", o.1, None));
+        if need + mine_need > free + back {
+            return Err(Fail::NoSpace { need: (need + mine_need).saturating_sub(back), free });
         }
+        gone(&old)?;
+        free += back;
     }
+    let old = old.filter(|o| o.0.exists());
+    storage::copy_all(root, &files, progress).map_err(|e| Fail::Io(e.to_string()))?;
+    gone(&old)?;
     if mine.is_empty() {
         return Ok(0);
     }

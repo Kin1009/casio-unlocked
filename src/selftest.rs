@@ -1276,6 +1276,10 @@ fn apps_checks(check: &mut dyn FnMut(&str, bool, String)) {
         }
     }
     check("apps: CG100+ isn't in the list (it has its own section), nothing is picked", APPS.iter().all(|a| !a.files.contains(&"CGOS.g3a")) && apps::no_picks().len() == APPS.len() && apps::no_picks().iter().all(|p| !p), String::new());
+    let science = APPS.iter().find(|a| a.key == "science");
+    check("apps: Science is an app of its own, one file", science.is_some_and(|a| a.files == [".CGVNSCI.g3a"]), String::new());
+    let strip = image::load_from_memory(include_bytes!("../assets/apps.png")).unwrap();
+    check("apps: an icon for every app", strip.height() as usize == 40 * APPS.len(), format!("{} apps, {} dots", APPS.len(), strip.height()));
     let m876 = payload::get("menu-876.bin").unwrap();
     let m875 = payload::get("menu-875.bin").unwrap();
     check("apps: menu read from mpm.bin (none / 1.1), 875 gets the same menu", menu_kind(None) == Menu::Missing && menu_kind(Some(&m876)) == Menu::Ok && m875 == m876, String::new());
@@ -1338,6 +1342,15 @@ fn apps_checks(check: &mut dyn FnMut(&str, bool, String)) {
     let other = apps::install(&drive, 20_000_000, &apps::plan(Some("menu-876.bin"), &apps::no_picks()), &mut |_, _| {}).is_ok() && drive.join(was).exists();
     let r = apps::install(&drive, 20_000_000, &both, &mut |_, _| {});
     check("apps: eActivity's part under its other name goes once the new one is there, nothing else does", kept && other && r.is_ok() && !drive.join(was).exists() && drive.join(now).exists() && near.iter().all(|n| drive.join(n).exists()), format!("{kept} {other} {r:?}"));
+    // Not enough room for the old copy and the new one: the old one makes room, but only when that is enough.
+    let part = payload::size(now);
+    fs::remove_file(drive.join(now)).unwrap();
+    fs::write(drive.join(was), vec![7u8; part as usize - 9000]).unwrap();
+    let small = apps::install(&drive, 8192, &both, &mut |_, _| {});
+    let stays = matches!(small, Err(apps::Fail::NoSpace { .. })) && drive.join(was).exists() && !drive.join(now).exists();
+    let need = apps::look(&drive, 0).need(&both);
+    let r = apps::install(&drive, 12288, &both, &mut |_, _| {});
+    check("apps: a full calculator: eActivity's old part makes room for the new one, or nothing changes", stays && need == 12288 && r.is_ok() && !drive.join(was).exists() && apps::look(&drive, 0).installed(ea), format!("{stays} {need} {r:?}"));
     check("apps: eActivity goes on with its part, the part first", both == [(now, now), ("EACT.g3a", "EACT.g3a")] && mended, format!("{both:?}"));
 
     // Add apps on a nearly full drive: refused before anything is written.

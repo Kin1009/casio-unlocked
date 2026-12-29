@@ -17,7 +17,7 @@ Linux x86_64 and macOS (the tested build is macOS x86_64), with a [GPUI](https:/
   files it doesn't have. Without internet it uses the CG100+ inside the app.
 - **Choose parts**: which parts of CG100+ are on the calculator.
 - **Games and apps**: copies them to a calculator that has the menu, without writing the OS. eActivity goes on with its
-  part file `CGEACT.CGP`; an update of CG100+ leaves that file alone.
+  part file `.CGEACT.CGP`; an update of CG100+ leaves that file alone.
 - **Storage size**, **Restore stock OS** (CASIO's unmodified OS; files on the calculator stay) and **Rescue**.
 - **Erase and restore** (Mac, model 875 on 02.00 or 02.20): for a calculator that starts but says File System ERROR, from
   OS Update mode. Erases every file, then writes CASIO's OS of the same version (`src/recover.rs`). It asks for ERASE to be typed.

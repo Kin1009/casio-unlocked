@@ -102,6 +102,8 @@ rm -f payload/CGEACT.CGP.zst payload/.CGEACT.CGP.zst
 for f in EACT.g3a $E; do pack apps/eactivity/$f $f; done
 [ "$(grep -ao 'CGSET:[0-9a-f]\{8\}' "$R/apps/eactivity/EACT.g3a")" = "CGSET:$(head -c 24 "$R/apps/eactivity/$E" | tail -c 8)" ] \
     || { echo "EACT.g3a and $E aren't of one build" >&2; exit 1; }
+# Science (cg100-plus, ./build.sh science): Vietnam's school pages, one file. (The add-in menu shows add-ins whose name starts with a dot.)
+pack apps/science/.CGVNSCI.g3a .CGVNSCI.g3a
 # Stock OS for Restore: CASIO's image with the model ID set, stored as the bytes that undo our hook.
 # tools/prove-stock.sh shows both stock files equal what CASIO's own updaters write.
 patch() { # jailbreak-image stock-image name
