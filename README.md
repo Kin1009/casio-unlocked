@@ -41,6 +41,25 @@ real 875 on 27 December 2026. On 02.10 it gets 02.20 first and can have the 15 M
 The other apps in Games and apps start on a model 875 with 02.00 and 02.20 in an emulator. That has not been tried
 on a real calculator.
 
+## Why ship a Mac download
+
+The Mac version is in this repository, and publishing it needs less from Apple than it may seem:
+
+- **No paid Apple account, notarisation or App Store** is needed to build it and offer it for download. Nothing is
+  submitted to Apple. That is not a promise about what Apple may do.
+- **Opening it** takes one extra step, once: macOS blocks an app that isn't notarised, and the person allows it in
+  System Settings, Privacy & Security, Open Anyway
+  ([Apple's steps](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac)).
+- **Apple silicon** asks for a signature of at least the local ("ad-hoc") kind, which Apple's linker adds when it
+  builds. No Apple silicon build has been tried.
+- **Building it** needs no Mac of your own: GitHub's standard Mac runners are free for public repositories. The
+  workflow here builds Linux only, so this has not been tried.
+- **On a real calculator:** the x86_64 build has written the OS and storage to a model 875 twice, on 20 and 27 December
+  2026 (`docs/REVERSE-ENGINEERING.md`). A model 876 has not been tried from a Mac, and Erase and restore has only run
+  against the mock calculator.
+
+`tools/make-dist.sh`, run on a Mac, also makes a `casio-unlocked-macos-*.zip` beside the Windows and Linux downloads.
+
 ## Questions
 
 **Is Casio Unlocked the same as MPM?**
