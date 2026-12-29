@@ -28,6 +28,12 @@ pub fn run(capture: Option<&str>, dump_dir: Option<&str>) -> i32 {
         ok &= cond;
         println!("{:<56} {} {}", name, if cond { "ok" } else { "FAIL" }, detail);
     };
+    // While working on them; the whole test never says "PART".
+    if dump_dir.is_none() && std::env::args().any(|a| a == "--only-notes") {
+        notes_checks(&mut check);
+        println!("SELFTEST PART {}", if ok { "PASSED" } else { "FAILED" });
+        return !ok as i32;
+    }
 
     for (va, text) in [
         (0x18u8, "00070"),
@@ -286,6 +292,7 @@ pub fn run(capture: Option<&str>, dump_dir: Option<&str>) -> i32 {
     files_checks(&mut check);
     calclog_checks(&mut check);
     apps_checks(&mut check);
+    notes_checks(&mut check);
     usb_checks(&mut check);
     time_checks(&mut check);
     cgplus_checks(&mut check);
@@ -1385,6 +1392,116 @@ fn apps_checks(check: &mut dyn FnMut(&str, bool, String)) {
     let r = apps::install(&drive, 14_000_000, &apps::plan(Some("menu-876.bin"), &apps::no_picks()), &mut |_, _| {});
     check("apps: the new loader lands, the old one kept as .bak", r.is_ok() && fs::read(drive.join("mpm.bin")).ok().as_ref() == Some(&m876) && fs::read(drive.join("mpm.bin.bak")).ok() == Some(old_loader), format!("{r:?}"));
 
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// The notes for eActivity (src/notes.rs) on a folder standing in for the drive.
+fn notes_checks(check: &mut dyn FnMut(&str, bool, String)) {
+    use crate::notes::{self, DIR, RECORD};
+    use crate::storage::extra;
+    use std::fs;
+
+    let p = notes::pack();
+    let ids: Vec<&str> = p.units.iter().map(|u| u.id.as_str()).collect();
+    let pages = p.pages.iter().filter(|p| p.path.ends_with(".G4E")).count();
+    check("notes: the pages are there, a tick a subject, the Notes app's folders with one each", pages > 100 && ids.contains(&"CHEM") && ids.contains(&"NOTES/MATHS") && !ids.contains(&"NOTES") && p.units.iter().all(|u| !u.title.is_empty() && u.pages > 0), format!("{pages} pages: {ids:?}"));
+    let name = |n: &str| n.split_once('.').is_some_and(|(s, e)| (1..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_') && (e == "G4E" || n == "TITLE.TXT"));
+    check("notes: names the calculator takes, at most three folders deep", p.pages.iter().all(|p| p.path.split('/').count() <= 3 && p.path.rsplit('/').next().is_some_and(name) && !p.data.is_empty()), String::new());
+    let (Some(chem), Some(maths)) = (ids.iter().position(|i| *i == "CHEM"), ids.iter().position(|i| *i == "NOTES/MATHS")) else { return };
+
+    let base = std::env::temp_dir().join(format!("cu-selftest-notes-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    // What a folder of files takes in whole clusters, folders too.
+    fn room(d: &std::path::Path) -> u64 {
+        fs::read_dir(d).unwrap().flatten().map(|e| if e.path().is_dir() { 4096 + room(&e.path()) } else { extra("", e.metadata().unwrap().len(), None) }).sum()
+    }
+    let pick = |on: &[usize]| (0..ids.len()).map(|i| on.contains(&i)).collect::<Vec<bool>>();
+    let go = |root: &std::path::Path, on: &[bool], free: u64| {
+        let plan = notes::plan(root, on).map_err(|e| e.to_string())?;
+        notes::install(root, free, &plan, &mut |_| {}).map(|_| plan)
+    };
+    let ours = |f: &str| p.pages.iter().find(|p| p.path == f).map(|p| p.data.clone());
+    let at = |root: &std::path::Path, f: &str| fs::read(root.join(DIR).join(f)).ok();
+    let of = |id: &str| p.pages.iter().filter(|p| p.path.starts_with(&format!("{id}/"))).map(|p| p.path.as_str()).collect::<Vec<_>>();
+
+    // Beside pages of the person's own, on a calculator that never had them.
+    let drive = base.join("calc");
+    fs::create_dir_all(drive.join(DIR).join("CHEM")).unwrap();
+    let own = [("MINE.G4E", "a page of mine"), ("CHEM/MYLAB.G4E", "my lab"), ("CHEM/OTHER.TMP", "no page of ours")];
+    own.iter().for_each(|(n, t)| fs::write(drive.join(DIR).join(n), t).unwrap());
+    let mine = || own.iter().all(|(n, t)| at(&drive, n).as_deref() == Some(t.as_bytes()));
+    let on = pick(&[chem, maths]);
+    let need = notes::need(&notes::on_drive(&drive), &on);
+    let before = room(&drive);
+    let short = notes::plan(&drive, &on).map(|p| p.need).unwrap_or(0);
+    let r = go(&drive, &on, short.saturating_sub(1));
+    check("notes: one byte short: refused, nothing written", short > 0 && r.is_err() && room(&drive) == before && !drive.join(RECORD).exists(), format!("needs {short}"));
+    let r = go(&drive, &on, short);
+    let took = room(&drive) - before;
+    let all: Vec<&str> = of("CHEM").into_iter().chain(of("NOTES/MATHS")).chain(["NOTES/TITLE.TXT"]).collect();
+    check("notes: two subjects land byte for byte, with their folders' titles", r.is_ok() && all.iter().all(|f| at(&drive, f) == ours(f)), format!("{} files, {:?}", all.len(), r.as_ref().err()));
+    check("notes: no other subject does, nothing is left over, and the person's own files stay", mine() && !drive.join(DIR).join("NOTES/FURTHER").exists() && !crate::files::scan(&drive).unwrap().iter().any(|e| e.name.ends_with(".TMP") && e.name != "EACT/CHEM/OTHER.TMP"), String::new());
+    check("notes: they take no more room than was said, and it is said the same before the copy", took <= short && need >= took && need <= took + 65536, format!("took {took}, said {need}, checked {short}"));
+    let sizes = notes::on_drive(&drive);
+    check("notes: seen as there, the others not; again they need nothing", notes::installed(&sizes, chem) && notes::installed(&sizes, maths) && (0..ids.len()).filter(|i| notes::installed(&sizes, *i)).count() == 2 && notes::need(&sizes, &on) == 0, String::new());
+    check("notes: again on a full calculator: nothing to write", go(&drive, &on, 0).is_ok_and(|p| p.put.is_empty() && p.kept.is_empty()), String::new());
+
+    // Changed on the calculator: it stays, and is named. Also when the page is one this app never put there.
+    let (a, b) = (of("CHEM")[0], of("CHEM")[1]);
+    fs::write(drive.join(DIR).join(a), b"changed by hand").unwrap();
+    fs::remove_file(drive.join(DIR).join(b)).unwrap();
+    let r = go(&drive, &on, 1 << 20);
+    check("notes: a page changed on the calculator stays and is named, a missing one comes back", r.as_ref().is_ok_and(|p| p.kept == [a] && p.put.len() == 1) && at(&drive, a).as_deref() == Some(b"changed by hand") && at(&drive, b) == ours(b), String::new());
+    let r = go(&drive, &on, 1 << 20);
+    check("notes: and so it does the next time", r.is_ok_and(|p| p.kept == [a] && p.put.is_empty()) && at(&drive, a).as_deref() == Some(b"changed by hand"), String::new());
+    fs::write(drive.join(DIR).join(a), ours(a).unwrap()).unwrap();
+
+    // What an earlier version put there: replaced when it has another text now, taken off when its name is gone. The record is
+    // made as that version would have made it.
+    let (old, left) = (b"what the page said before".to_vec(), "CHEM/99GONE.G4E");
+    fs::write(drive.join(DIR).join(b), &old).unwrap();
+    fs::write(drive.join(DIR).join(left), &old).unwrap();
+    let rec = fs::read_to_string(drive.join(RECORD)).unwrap_or_default();
+    let line = |f: &str| format!("{}\r\n", notes::mark(f, &old));
+    fs::write(drive.join(RECORD), rec.replacen("[CHEM]\r\n", &format!("[CHEM]\r\n{}{}", line(b), line(left)), 1)).unwrap();
+    let r = go(&drive, &on, 1 << 20);
+    check("notes: an earlier version's page is replaced, one that is no more goes, the person's stay", r.is_ok_and(|p| p.kept.is_empty() && p.gone == [left]) && at(&drive, b) == ours(b) && at(&drive, left).is_none() && mine(), String::new());
+    let r = go(&drive, &pick(&[maths]), 0);
+    fs::write(drive.join(DIR).join(b), &old).unwrap();
+    let again = go(&drive, &on, 1 << 20);
+    check("notes: the record forgets old versions, and keeps the subjects that weren't ticked", r.is_ok() && again.is_ok_and(|p| p.kept == [b]) && fs::read_to_string(drive.join(RECORD)).is_ok_and(|t| t.contains("[CHEM]") && t.contains("[NOTES/MATHS]")), String::new());
+
+    // The cable pulled at any point: the next copy finishes it and takes nothing for the person's.
+    let mut ok = true;
+    for stop in [0, 1, 5, 11, 30, 49] {
+        let root = base.join(format!("cut{stop}"));
+        fs::create_dir_all(&root).unwrap();
+        let plan = notes::plan(&root, &on).unwrap();
+        let mut n = 0;
+        let cut = notes::install_until(&root, 1 << 30, &plan, &mut |_| {}, &mut || {
+            n += 1;
+            if n > stop { Err(std::io::Error::other("cable")) } else { Ok(()) }
+        });
+        let r = go(&root, &on, 1 << 30);
+        ok &= cut.is_err() && r.is_ok_and(|p| p.kept.is_empty()) && all.iter().all(|f| at(&root, f) == ours(f)) && !crate::files::scan(&root).unwrap().iter().any(|e| e.name.ends_with(".TMP"));
+    }
+    check("notes: cut off anywhere, the next copy finishes it", ok, String::new());
+
+    // Together with the apps: one space check, and nothing of either when it fails.
+    let root = base.join("both");
+    fs::create_dir_all(&root).unwrap();
+    let list = [("Pips.g3a", "Pips.g3a")];
+    let n = notes::plan(&root, &on).unwrap().need + extra("", payload::size("Pips.g3a"), None);
+    let r = apps::install_with(&root, n - 1, &list, &[], &on, &mut |_, _| {});
+    let refused = matches!(r, Err(apps::Fail::NoSpace { need, .. }) if need == n) && fs::read_dir(&root).unwrap().count() == 0;
+    let mut last = (0, 0);
+    let mut steady = true;
+    let r = apps::install_with(&root, n, &list, &[], &on, &mut |a, t| {
+        steady &= a >= last.0 && a <= t && (last.1 == 0 || last.1 == t);
+        last = (a, t);
+    });
+    check("notes: with an app: one space check for both, then both, and one bar for both", refused && r.is_ok_and(|d| d.notes == all.len() + 1 && d.kept.is_empty()) && root.join("Pips.g3a").exists() && at(&root, a) == ours(a) && steady && last.0 == last.1, format!("needs {n}, bar {last:?}"));
+    check("notes: without a tick nothing is made", apps::install_with(&base, 0, &[], &[], &pick(&[]), &mut |_, _| {}).is_ok() && !base.join(DIR).exists() && !base.join(RECORD).exists(), String::new());
     let _ = fs::remove_dir_all(&base);
 }
 

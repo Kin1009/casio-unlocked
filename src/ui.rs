@@ -14,6 +14,7 @@ use crate::job::{Job, Msg, Why};
 use crate::layout::{Known, Layout};
 use crate::log;
 use crate::myfiles::{self, Format};
+use crate::notes;
 use crate::payload::{APPS, Action, Kit, Menu};
 use crate::proto::Event;
 use crate::storage::{self, Drive};
@@ -96,6 +97,8 @@ enum CopyMsg {
     Took(f32),
     /// My files: this many of the person's own files went into \CUDB\.
     MyFiles(usize),
+    /// The notes: files written, and pages that stayed because they were changed on the calculator.
+    Notes(usize, Vec<String>),
     /// Save files: all of them are on this computer, checked.
     Saved(Saved),
     /// Files back: all of them are on the calculator again, checked. The apps can go on next.
@@ -218,6 +221,9 @@ struct Installer {
     mine_mode: bool,
     /// How many of them the last copy put on the calculator.
     files_copied: usize,
+    /// The subjects ticked under Notes for eActivity (src/notes.rs), and what the last copy did with them.
+    pages: Vec<bool>,
+    pages_done: Option<(usize, Vec<String>)>,
     /// v110files: tables back from the calculator (src/fromcalc.rs), read with the drive; the files copied to this
     /// computer this session, and where they went.
     fetch_rx: Option<Receiver<fromcalc::Fetched>>,
@@ -333,6 +339,8 @@ impl Installer {
             file_rx,
             mine_mode: false,
             files_copied: 0,
+            pages: vec![],
+            pages_done: None,
             fetch_rx: None,
             fetched: vec![],
             fetch_folder: None,
@@ -460,7 +468,7 @@ impl Installer {
                     _ => SelfUp::Updated("0.4.0".into()),
                 };
             }
-            "addapps" | "addapps-full" | "addapps-old" | "addapps-nomenu" => {
+            "addapps" | "addapps-full" | "addapps-old" | "addapps-nomenu" | "addapps-notes" | "addapps-notes-some" => {
                 self.usb = Usb::Storage;
                 self.add_apps();
                 self.drive = Some(Drive { dev: "/dev/sdx1".into(), disk: "/dev/sdx".into(), size: 4_500_000 });
@@ -470,10 +478,17 @@ impl Installer {
                     _ => Menu::Ok,
                 };
                 let have = vec![("Pips.g3a", crate::payload::size("Pips.g3a"), true)];
-                self.look = Some(Look { free: 4_312_000, menu, have, menu_is: None, total: 0, files: vec![], big: false, old_loader: false, fmt: Format::Folder, myfiles: vec![], plus: Default::default() });
+                self.look = Some(Look { free: 4_312_000, menu, have, menu_is: None, total: 0, files: vec![], big: false, old_loader: false, fmt: Format::Folder, myfiles: vec![], plus: Default::default(), notes: Default::default() });
                 if d == "addapps-full" {
                     self.apps = vec![true; APPS.len()];
                     self.look.as_mut().unwrap().free = 900_000;
+                }
+                if d.starts_with("addapps-notes") {
+                    self.look.as_mut().unwrap().free = 7_900_000;
+                    self.tick_pages(None);
+                    if d.ends_with("some") {
+                        self.pages = notes::pack().units.iter().map(|u| !u.id.starts_with("NOTES/GCSE") && u.id != "NOTES/FURTHER").collect();
+                    }
                 }
             }
             "reading" => {
@@ -517,10 +532,10 @@ impl Installer {
                 self.on_flash(Msg::Done(Action::Jailbreak, k));
                 if d != "apps-wait" {
                     self.drive = Some(Drive { dev: "/dev/sdx1".into(), disk: "/dev/sdx".into(), size: 4_500_000 });
-                    self.look = Some(Look { free: 4_480_000, menu: Menu::Missing, have: vec![], menu_is: None, total: 0, files: vec![], big: false, old_loader: false, fmt: Format::Folder, myfiles: vec![], plus: Default::default() });
+                    self.look = Some(Look { free: 4_480_000, menu: Menu::Missing, have: vec![], menu_is: None, total: 0, files: vec![], big: false, old_loader: false, fmt: Format::Folder, myfiles: vec![], plus: Default::default(), notes: Default::default() });
                 }
                 if d == "nospace" {
-                    self.on_copy(no_space(1_500_000, 900_000, false));
+                    self.on_copy(no_space(1_500_000, 900_000, false, false));
                 }
                 if d == "copying" {
                     self.copying = true;
@@ -528,8 +543,11 @@ impl Installer {
                 }
             }
             "done" => self.step = Step::Done,
-            "addapps-done" => {
+            "addapps-done" | "addapps-notes-done" => {
                 self.apps_only = true;
+                if d != "addapps-done" {
+                    self.pages_done = Some((1290, vec!["CHEM/04AMOUNT.G4E".into(), "NOTES/MATHS/03TRIG.G4E".into()]));
+                }
                 self.step = Step::Done;
             }
             d if d.starts_with("addfiles-find") => self.demo_find(d),
@@ -551,7 +569,7 @@ impl Installer {
         let fmt = if old { Format::Cudb } else { Format::Folder };
         let free = if d == "addfiles-full" { 1_200_000 } else { 9_870_000 };
         let myfiles = vec![("Circle theorems.png".to_string(), 41_877)];
-        self.look = Some(Look { free, menu: Menu::Ok, have: vec![], menu_is: None, total: 15_000_000, files: vec![], big: true, old_loader: false, fmt, myfiles, plus: Default::default() });
+        self.look = Some(Look { free, menu: Menu::Ok, have: vec![], menu_is: None, total: 15_000_000, files: vec![], big: true, old_loader: false, fmt, myfiles, plus: Default::default(), notes: Default::default() });
         // v110files: tables back from the calculator (a stand-in folder for the screenshots)
         if d == "addfiles-back" || d == "addfiles-done" {
             self.fetched = vec!["TABLE.csv".into(), "FILE1.csv".into()];
@@ -691,7 +709,7 @@ impl Installer {
             }
             "space" | "addspace" => {
                 (self.step, self.drive, self.mine_mode) = (if d == "space" { Step::Apps } else { Step::MyFiles }, drive(), d == "addspace");
-                self.on_copy(no_space(1_500_000, 900_000, self.mine_mode));
+                self.on_copy(no_space(1_500_000, 900_000, self.mine_mode, false));
             }
             "copy" => {
                 self.step = Step::Plus;
@@ -739,6 +757,7 @@ impl Installer {
             fmt: Format::Folder,
             myfiles: vec![],
             plus: Default::default(),
+            notes: Default::default(),
             menu_is: None,
             total,
             files: list.to_vec(),
@@ -1079,6 +1098,7 @@ impl Installer {
                 self.drive = None;
                 self.look = None;
                 self.apps = apps::no_picks();
+                (self.pages, self.pages_done) = (vec![], None);
             }
             // Not an error: this calculator's files have to come off first.
             Msg::Failed(Why::NeedFiles, text) => {
@@ -1160,6 +1180,10 @@ impl Installer {
             CopyMsg::MyFiles(n) => {
                 log::line(&format!("my files: {n} copied"));
                 self.files_copied = n;
+            }
+            CopyMsg::Notes(n, kept) => {
+                log::line(&format!("notes: {n} files copied, {} pages left as they are", kept.len()));
+                self.pages_done = Some((n, kept));
             }
             CopyMsg::Ejecting => {
                 log::line("copied, ejecting");
@@ -1489,6 +1513,7 @@ impl Installer {
         self.look_failed = 0;
         self.progress = 0.0;
         self.apps = apps::no_picks();
+        (self.pages, self.pages_done) = (vec![], None);
     }
 
     /// Dropped or chosen files: each is read and converted on a worker thread, one after another. A folder
@@ -1780,6 +1805,51 @@ impl Installer {
         }
     }
 
+    /// On the Done screen: where the notes are, and which pages the copy left alone.
+    fn pages_line(&self) -> String {
+        let Some((_, kept)) = &self.pages_done else { return String::new() };
+        let mut s = String::from("\nThe notes are in eActivity, in folders by subject.");
+        if !kept.is_empty() {
+            let names: Vec<&str> = kept.iter().take(4).map(|k| k.strip_suffix(".G4E").unwrap_or(k)).collect();
+            let more = if kept.len() > 4 { format!(" and {} more", kept.len() - 4) } else { String::new() };
+            let what = if kept.len() == 1 { "1 page on the calculator was changed, or isn't from this app. It stayed as it is.".into() } else { format!("{} pages on the calculator were changed, or aren't from this app. They stayed as they are.", kept.len()) };
+            s += &format!("\n{what}\n~{}{more}. To get the original, delete the page on the calculator and copy again.", names.join(", "));
+        }
+        s
+    }
+
+    /// The subjects Copy will write: none where apps can't be picked.
+    fn picked_pages(&self) -> Vec<bool> {
+        if self.mine_mode || self.blocked().is_some() { vec![] } else { self.pages.clone() }
+    }
+
+    fn pages_need(&self) -> u64 {
+        self.look.as_ref().map_or(0, |l| notes::need(&l.notes, &self.picked_pages()))
+    }
+
+    /// The notes are pages of eActivity: a tick on them brings it, and without it they go.
+    fn tick_pages(&mut self, unit: Option<usize>) {
+        let mut on = if self.pages.is_empty() { notes::none() } else { self.pages.clone() };
+        match unit {
+            Some(i) => on[i] = !on[i],
+            None => {
+                let all = !on.contains(&true);
+                on.fill(all);
+            }
+        }
+        if on.contains(&true) {
+            self.apps[apps::eactivity()] = true;
+        }
+        self.pages = on;
+    }
+
+    fn tick_app(&mut self, i: usize) {
+        self.apps[i] = !self.apps[i];
+        if i == apps::eactivity() && !self.apps[i] {
+            self.pages.clear();
+        }
+    }
+
     fn start_add_apps(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.add_apps();
         cx.notify();
@@ -1818,11 +1888,12 @@ impl Installer {
     fn can_copy(&self) -> bool {
         let plan = self.plan();
         let files = self.files_need();
+        let pages = self.picked_pages().contains(&true);
         self.drive.is_some()
             && !self.files_reading()
             && self.fetch_rx.is_none()
-            && (!plan.is_empty() || files > 0)
-            && self.look.as_ref().is_some_and(|l| l.need(&plan) + files <= l.free)
+            && (!plan.is_empty() || files > 0 || pages)
+            && self.look.as_ref().is_some_and(|l| l.need(&plan) + files + self.pages_need() <= l.free)
     }
 
     fn start_copy(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1833,7 +1904,8 @@ impl Installer {
         }
         let plan = self.plan();
         let files: Vec<cudb::Item> = if eject_only { vec![] } else { self.files_ready().into_iter().cloned().collect() };
-        log::line(&format!("pressed {}: {drive:?} {plan:?}, {} of my files", if eject_only { "Eject" } else { "Copy" }, files.len()));
+        let pages = if eject_only { vec![] } else { self.picked_pages() };
+        log::line(&format!("pressed {}: {drive:?} {plan:?}, {} of my files, {} subjects of the notes", if eject_only { "Eject" } else { "Copy" }, files.len(), pages.iter().filter(|p| **p).count()));
         let (tx, rx) = channel();
         let mine = self.mine_mode;
         // The reading of the calculator's texts ends first: one job at a time on the drive.
@@ -1842,7 +1914,7 @@ impl Installer {
             if let Some(w) = words {
                 let _ = w.recv();
             }
-            copy_job(drive, plan, files, eject_only, mine, tx)
+            copy_job(drive, plan, files, pages, eject_only, mine, tx)
         });
         self.copy_rx = Some(rx);
         self.copying = true;
@@ -2262,21 +2334,21 @@ fn kb(n: u64) -> String {
 }
 
 /// The copy's own space check refused (the drive filled up after it was read, say).
-fn no_space(need: u64, free: u64, mine: bool) -> CopyMsg {
+fn no_space(need: u64, free: u64, mine: bool, pages: bool) -> CopyMsg {
     CopyMsg::Failed(
         "Not enough space.".into(),
         format!(
             "This needs {} and the calculator has {} free. Nothing was copied.\n>Press OK, then {} or delete files from its storage.",
             mb(need),
             mb(free),
-            if mine { "remove a file from the list" } else { "untick an app" }
+            if mine { "remove a file from the list" } else if pages { "untick an app or a subject of the notes" } else { "untick an app" }
         ),
         false,
     )
 }
 
 /// Mount, check space, copy, eject, power off. Runs on its own thread.
-fn copy_job(drive: Drive, plan: Vec<(&'static str, &'static str)>, files: Vec<cudb::Item>, eject_only: bool, mine: bool, tx: std::sync::mpsc::Sender<CopyMsg>) {
+fn copy_job(drive: Drive, plan: Vec<(&'static str, &'static str)>, files: Vec<cudb::Item>, pages: Vec<bool>, eject_only: bool, mine: bool, tx: std::sync::mpsc::Sender<CopyMsg>) {
     let _hold = calclog::job(&calclog::STATE);
     let fail = |h: &str, b: String, eject_only: bool| {
         let _ = tx.send(CopyMsg::Failed(h.into(), b, eject_only));
@@ -2289,14 +2361,17 @@ fn copy_job(drive: Drive, plan: Vec<(&'static str, &'static str)>, files: Vec<cu
         let mut progress = |n, t| {
             let _ = tx.send(CopyMsg::Progress(n, t));
         };
-        match apps::install_all(&root, storage::free(&root), &plan, &files, &mut progress) {
-            Ok(n) => {
-                if n > 0 || !files.is_empty() {
-                    let _ = tx.send(CopyMsg::MyFiles(n));
+        match apps::install_with(&root, storage::free(&root), &plan, &files, &pages, &mut progress) {
+            Ok(did) => {
+                if did.mine > 0 || !files.is_empty() {
+                    let _ = tx.send(CopyMsg::MyFiles(did.mine));
+                }
+                if pages.contains(&true) {
+                    let _ = tx.send(CopyMsg::Notes(did.notes, did.kept));
                 }
             }
             Err(apps::Fail::NoSpace { need, free }) => {
-                let _ = tx.send(no_space(need, free, mine));
+                let _ = tx.send(no_space(need, free, mine, pages.contains(&true)));
                 return;
             }
             Err(apps::Fail::Damaged(e)) => return fail("This download is damaged.", format!("One of the files inside it isn't right.\n>Download the installer again.\n~({e})"), false),
@@ -2431,15 +2506,16 @@ impl Installer {
             ),
             Step::Done if self.apps_only => (
                 "Done.".into(),
-                format!("Unplug the cable.\nOn the calculator press HOME, then TOOLS, and pick an app.{}{MINE_LINE}", self.files_line()),
+                format!("Unplug the cable.\nOn the calculator press HOME, then TOOLS, and pick an app.{}{}{MINE_LINE}", self.files_line(), self.pages_line()),
                 none,
             ),
             Step::Done => (
                 "Done.".into(),
                 format!(
-                    "Unplug the cable.\nOn the calculator press HOME, then TOOLS, to open the add-in menu.{}{}{}\n~SETTINGS, System, Version still reads {}: this doesn't change it.{MINE_LINE}",
+                    "Unplug the cable.\nOn the calculator press HOME, then TOOLS, to open the add-in menu.{}{}{}{}\n~SETTINGS, System, Version still reads {}: this doesn't change it.{MINE_LINE}",
                     self.storage_line(),
                     self.files_line(),
+                    self.pages_line(),
                     self.kept_line(),
                     self.kit.map_or("02.20", |k| k.os_label())
                 ),
@@ -2627,7 +2703,7 @@ impl Installer {
                 .py(px(8.))
                 .when(blocked.is_none(), |d| {
                     d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.apps[i] = !this.apps[i];
+                        this.tick_app(i);
                         cx.notify();
                     }))
                 })
@@ -2663,7 +2739,70 @@ impl Installer {
                         ),
                 )
         }).collect();
-        self.panel_box().child(self.list("apps-list").gap(px(4.)).children(rows))
+        let pages = self.pages_rows(cx);
+        self.panel_box().child(self.list("apps-list").gap(px(4.)).children(rows).children(pages))
+    }
+
+    /// Notes for eActivity, under it in the list: one tick for all, and once it is on one for each subject.
+    fn pages_rows(&mut self, cx: &mut Context<Self>) -> Vec<Btn> {
+        let units = &notes::pack().units;
+        let blocked = self.blocked().is_some();
+        let on = if blocked || self.pages.is_empty() { notes::none() } else { self.pages.clone() };
+        let there: Vec<bool> = (0..units.len()).map(|i| self.look.as_ref().is_some_and(|l| notes::installed(&l.notes, i))).collect();
+        let any = on.contains(&true);
+        let size = |t: String| div().flex_none().text_size(px(13.)).text_color(rgb(GREY)).child(t);
+        let sum = |f: &dyn Fn(usize) -> bool| units.iter().enumerate().filter(|(i, _)| f(*i)).map(|(_, u)| u.room).sum::<u64>();
+        let all = if there.iter().all(|t| *t) { "On calculator".to_string() } else { kb(sum(&|i| !any || on[i])) };
+        let (tick, icon) = (self.tick_box(any, false).mt(px(6.)), self.app_icon(apps::eactivity()));
+        let count: usize = units.iter().map(|u| u.pages).sum();
+        let head = self
+            .list_row(APPS.len(), SharedString::from("notes"), cx)
+            .py(px(8.))
+            .when(!blocked, |d| {
+                d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.tick_pages(None);
+                    cx.notify();
+                }))
+            })
+            .when(blocked, |d| d.opacity(0.35).cursor_default())
+            .child(tick)
+            .children(icon)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(px(8.))
+                            .line_height(px(21.))
+                            .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child("Notes for eActivity"))
+                            .child(div().text_size(px(13.)).text_color(rgb(GREY)).child("Beta"))
+                            .child(div().flex_1())
+                            .child(size(all)),
+                    )
+                    .child(small(format!("CG100+'s notes as {count} pages you can change (.g4e). Brings eActivity. Pages you changed stay.")))
+                    .child(div().text_size(px(12.)).line_height(px(17.)).text_color(rgb(GREY)).child("Each page takes at least 4 KB, so this needs a lot of room. The copy takes a while.")),
+            );
+        let mut out = vec![head];
+        for (i, u) in units.iter().enumerate().filter(|_| any) {
+            let tick = self.tick_box(on[i], false);
+            out.push(
+                self.list_row(APPS.len() + 1 + i, SharedString::from(format!("notes-{}", u.id)), cx)
+                    .py(px(4.))
+                    .ml(px(34.))
+                    .items_center()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.tick_pages(Some(i));
+                        cx.notify();
+                    }))
+                    .child(tick)
+                    .child(div().flex_1().min_w_0().text_size(px(14.)).child(u.title.clone()))
+                    .child(size(if there[i] { "On calculator".into() } else { format!("{} pages, {}", u.pages, kb(u.room)) })),
+            );
+        }
+        out
     }
 
 }
@@ -2673,25 +2812,29 @@ impl Installer {
     fn space_line(&self) -> (String, bool) {
         let plan = self.plan();
         let files = self.files_need();
+        let pages = self.picked_pages();
+        let some = pages.contains(&true);
         match (self.blocked(), &self.look) {
             (Some(why), _) => (why.to_string(), false),
             (None, _) if self.drive.is_none() && self.mine_mode => (String::new(), false),
-            (None, _) if self.drive.is_none() => (format!("Picked: {}.", mb(plan.iter().map(|p| crate::payload::size(p.0)).sum::<u64>() + files)), false),
+            (None, _) if self.drive.is_none() => (format!("Picked: {}.", mb(plan.iter().map(|p| crate::payload::size(p.0)).sum::<u64>() + files + notes::need(&Default::default(), &pages))), false),
             (None, None) => match &self.look_err {
                 Some(e) => (format!("Couldn't read the calculator's storage: {e}"), true),
                 None => ("Reading the calculator's storage.".into(), false),
             },
             (None, Some(l)) if self.mine_mode && files == 0 && !self.files_ready().is_empty() => (format!("Already on the calculator. {} free.", mb(l.free)), false),
             (None, Some(l)) if self.mine_mode && files == 0 => (format!("{} free on the calculator.", mb(l.free)), false),
-            (None, Some(_)) if plan.is_empty() && files == 0 => ("Nothing picked.".into(), false),
+            (None, Some(_)) if plan.is_empty() && files == 0 && !some => ("Nothing picked.".into(), false),
             (None, Some(l)) => {
-                let need = l.need(&plan) + files;
+                let need = l.need(&plan) + files + self.pages_need();
                 if need == 0 {
                     (format!("Already on the calculator. {} free.", mb(l.free)), false)
                 } else if need <= l.free {
                     (format!("Needs {} of the {} free on the calculator.", kb(need), mb(l.free)), false)
                 } else if self.mine_mode {
                     (format!("Needs {}, and the calculator has {} free. Remove a file from the list.", kb(need), mb(l.free)), true)
+                } else if some {
+                    (format!("Needs {}, and the calculator has {} free. Untick some subjects of the notes, or an app.", mb(need), mb(l.free)), true)
                 } else if files > 0 {
                     (format!("Needs {}, and the calculator has {} free. Untick an app or remove a file.", mb(need), mb(l.free)), true)
                 } else {

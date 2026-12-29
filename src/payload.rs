@@ -33,6 +33,7 @@ const FILES: &[(&str, &[u8])] = &[
     zst!("ProtoMin.g3a"),
     zst!("EACT.g3a"),
     (EACT_PART, include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/payload/", env!("CG_EACT_PART"), ".zst")).as_slice()),
+    zst!("NOTES.BIN"),
     zst!("os-2.20-stock-876.bin.patch"),
     zst!("os-2.00-stock-875.bin.patch"),
     zst!("os-2.20-cu-875.bin.patch"),
