@@ -86,7 +86,9 @@ pack apps/BadApple.g3a                 BadApple.g3a
 pack apps/BADAPPLE.BIN                 BADAPPLE.BIN
 # Emulators ported by xamero (ref/apps/xamero/SOURCES: upstream, Discord message, SHA-256). MIT.
 pack apps/xamero/NESizm.g3a            NESizm.g3a
-pack apps/xamero/Prizoop.g3a           Prizoop.g3a
+# Prizoop as it came only starts on 02.20; the fixed copy starts on 02.00 too.
+python3 -I tools/fix-prizoop.py "$R/apps/xamero/Prizoop.g3a" payload/Prizoop.g3a.raw
+zstd -q -19 --long=24 -f payload/Prizoop.g3a.raw -o payload/Prizoop.g3a.zst
 # Abyss by TanksForDying (ref/apps/tanks/SOURCES). g3a GPL-2.0-or-later, ABYSS.DAT CC BY-SA 4.0.
 pack apps/tanks/Abyss.g3a              Abyss.g3a
 pack apps/tanks/ABYSS.DAT              ABYSS.DAT
