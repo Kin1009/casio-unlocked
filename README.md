@@ -20,6 +20,7 @@ What has run where:
 
 - 15 MB on a model 875 on 02.20 was installed on one real 875 on 27 December 2026, before these changes were put together as they are now.
 - Erase and restore: the same steps worked on one real 875 with 02.00, in a separate tool. As part of this app they have only run on the self-test's mock calculator.
+- In an emulator the installer's other apps start on a model 875 with OS 02.00 and 02.20, except Prizoop on 02.00, whose fix is on `main`. That has not been tried on a real calculator.
 - Kin's fork has no downloads of its own.
 
 > **Don't flash a calculator with a build of this branch. It isn't ready.** It has not been run on a real calculator. One self-test case fails on purpose until the new model 875 OS image has been tried on one.
