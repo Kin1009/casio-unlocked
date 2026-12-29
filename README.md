@@ -13,11 +13,13 @@ This is [Kin](https://github.com/Kin1009)'s fork of [Casio Unlocked](https://git
 - **eActivity** in Games and apps, copied with its part file.
 - **A macOS version** of the installer.
 - **Erase and restore** (Mac) for a model 875 that says File System ERROR.
+- **Prizoop starts on a model 875 with OS 02.00** (tried in an emulator only).
 
 What has run where:
 
 - 15 MB on a model 875 on 02.20 was installed on one real 875 on 27 December 2026, before these changes were put together as they are now.
 - Erase and restore: the same steps worked on one real 875 with 02.00, in a separate tool. As part of this app they have only run on the self-test's mock calculator.
+- The installer's other 12 apps start on a model 875 with OS 02.00 and 02.20 in an emulator. That has not been tried on a real calculator.
 - Kin's fork has no downloads of its own.
 
 > **Don't flash a calculator with a build of this branch.** It has not been run on a calculator, its self-test has not passed with the real payload, and one case fails on purpose until the new model 875 OS image has been tried on one.
