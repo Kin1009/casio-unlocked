@@ -20,6 +20,11 @@ Linux x86_64 and macOS (the tested build is macOS x86_64), with a [GPUI](https:/
   left out. An update keeps the choice.
 - **Games and apps**: copies them to a calculator that has the menu, without writing the OS. eActivity goes on with its
   part file `.CGEACT.CGP`; an update of CG100+ leaves that file alone.
+- **Notes for eActivity** (in Games and apps): CG100+'s notes, tables and formula sheets as about 1,800 `.g4e` pages in
+  `EACT`, with a tick for each subject. The tick brings eActivity, which they need. They are 3.4 MB, but take about 8 MB of
+  storage, since each page takes 4 KB at least. The pages are yours to change: one that isn't as this app put it there
+  (`CGNOTES.INF` on the calculator says how that was) is never written over, and the app names it at the end. Copied to a
+  stand-in folder only, not to a real calculator yet.
 - **Storage size**, **Restore stock OS** (CASIO's unmodified OS; files on the calculator stay) and **Rescue**.
 - **Erase and restore** (Mac, model 875 on 02.00 or 02.20): for a calculator that starts but says File System ERROR, from
   OS Update mode. Erases every file, then writes CASIO's OS of the same version (`src/recover.rs`). It asks for ERASE to be typed.
@@ -108,7 +113,8 @@ To compile without it (CI, code checks, pull requests), `tools/stub-payload.py` 
 build can't flash or copy anything: every file fails its SHA-256 check.
 
 For a working build, put the inputs under `ref/` at the paths `tools/pack-payload.sh` names (the OS images, the
-flasher, `mpm.bin`, the `.g3a` apps and their data files) and run:
+flasher, `mpm.bin`, the `.g3a` apps and their data files, and in `ref/notes` the pages that `python3 cgos/tools/allnotes.py`
+in CG100+ writes) and run:
 
 ```sh
 tools/pack-payload.sh      # writes payload/*.zst, payload/SHA256SUMS, payload/SIZES, payload/CGOS.info
@@ -169,6 +175,7 @@ reproduces each part.
 - `src/payload.rs`: the packed files, their SHA-256 check, which OS image fits which model, the app list.
 - `src/storage.rs`, `src/storage_win.rs`, `src/storage_mac.rs`, `src/apps.rs`: USB Flash mode: the drive, free space, copy, eject.
 - `src/myfiles.rs`: Add files: which CG100+ is on the calculator, names it opens, files as they are or converted.
+- `src/notes.rs`: Notes for eActivity: the pages, the room they take, which of them the person changed. `tools/pack-notes.py` packs them.
 - `src/cudb.rs`: My files for CG100+ 1.0.0 to 1.0.2: everything converted into \CUDB\, its index merged.
 - `src/layout.rs`, `src/files.rs`: the 15 MB storage: which layout the calculator has, the files saved and put back.
 - `src/cgplus.rs`, `src/ui_plus.rs`: CG100+: its list, download and cache, parts, copy, repair, and the first screen.

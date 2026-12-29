@@ -22,6 +22,23 @@ only `pack-payload.sh cgplus …` is written for a Mac too.
 
 What the script needs under `ref/`: the two jailbroken images, the two stock images, CASIO's flasher, `mpm.bin`, CG100+,
 eActivity and the apps. The 875's 02.20 images are not extra inputs: the script makes all of them from the 876's.
+
+The notes for eActivity (`NOTES.BIN`) are made from CG100+'s source, on a Mac or on Linux, in a clone of cg100-plus:
+
+```sh
+cgos/sim/build.sh                                        # needs CG100_OS, or the stand-in of cgos/sim/standin.py
+python3 cgos/tools/allnotes.py /tmp/notes                # about 1,800 pages
+```
+
+A full run of `pack-payload.sh` takes them from `ref/notes`. In a payload that is packed already, this adds or replaces only them:
+
+```sh
+tools/pack-payload.sh notes /tmp/notes                   # payload/NOTES.BIN.zst, and its lines in SHA256SUMS and SIZES
+```
+
+Without that file the app doesn't compile. A payload from before it was added needs this step once. The pages use folders, which
+eActivity shows since its build of 29 December 2026: pack one that is as new.
+
 After packing, `payload/SHA256SUMS` should say:
 
 | File | SHA-256 | Where it comes from |
@@ -84,6 +101,7 @@ Runner names on 29 December 2026: `macos-15-intel` and `macos-26-intel` for Inte
 | Choosing CG100+'s files one by one | no | CG100+ starts with only the two files it can't do without | yes |
 | Restore stock OS, Rescue, Storage size back to 4.7 MB | no | no | yes |
 | Erase and restore | the steps, in a separate tool on 02.00 | no | yes |
+| Notes for eActivity | no | the pages are drawn in CG100+'s simulator | yes, also with the real pages (on Linux) |
 | Add files, the other apps | no | the apps start | yes |
 | The `.app` itself, made by `tools/make-app.sh` | no | | |
 | Any of this on an 876, or from an Apple silicon Mac | no | | the 876 part, on Intel |

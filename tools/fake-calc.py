@@ -616,16 +616,16 @@ def main():
         for go in ("notes", "notes-again"):
             attach()
             a = Hands(go, cache)
-            a.do("size", "960 2400")    # every row in sight
-            a.until(lambda: "more" in a.lit("quiet"), "no button for 'Games and more'")
+            a.until(lambda: "more" in a.lit("quiet"), "no button for 'Games and more'", 20)
             a.do("press", "more")
-            a.until(lambda: "q-games" in a.lit("row"), "no 'Games and apps'")
+            a.until(lambda: "q-games" in a.lit("row"), "no 'Games and apps'", 20)
             a.do("press", "q-games")
-            a.until(lambda: "notes" in a.lit("row"), "no notes on 'Games and apps'")
-            a.do("press", "notes")
-            for n in a.until(lambda: [n for n in a.lit("row") if n.startswith("notes-")], "no subjects"):
-                if n != "notes-CHEM":
-                    a.do("press", n)
+            a.until(lambda: "notes" in a.lit("row"), "no notes on 'Games and apps'", 20)
+            # By keys: the rows are below the window's edge. The press on "Games and apps" left them on the second.
+            rows = a.lit("row")
+            a.keys(*["Tab"] * (rows.index("notes") - rows.index("badapple")), "Return")
+            for n in a.until(lambda: [n for n in a.lit("row") if n.startswith("notes-")], "no subjects", 20):
+                a.keys("Tab", *["Return"] * (n != "notes-CHEM"))
             a.press("copy")
             a.wait("copy done, ejected")
             a.end()

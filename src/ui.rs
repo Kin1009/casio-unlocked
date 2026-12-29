@@ -484,7 +484,7 @@ impl Installer {
                     self.look.as_mut().unwrap().free = 900_000;
                 }
                 if d.starts_with("addapps-notes") {
-                    self.look.as_mut().unwrap().free = 7_900_000;
+                    self.look.as_mut().unwrap().free = 9_900_000;
                     self.tick_pages(None);
                     if d.ends_with("some") {
                         self.pages = notes::pack().units.iter().map(|u| !u.id.starts_with("NOTES/GCSE") && u.id != "NOTES/FURTHER").collect();
