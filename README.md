@@ -56,11 +56,11 @@ The Mac version is in this repository, and publishing it needs less from Apple t
   builds. No Apple silicon build has been tried.
 - **Building it** needs no Mac of your own: GitHub's standard Mac runners are free for public repositories. The
   workflow here builds Linux only, so this has not been tried.
-- **On a real calculator:** the x86_64 build has written the OS and storage to a model 875 twice, on 20 and 27 December
-  2026 (`docs/REVERSE-ENGINEERING.md`). A model 876 has not been tried from a Mac, and Erase and restore has only run
-  against the mock calculator.
+- **On a real calculator:** the x86_64 build has written the OS to a model 875 three times, on 20, 27 and 29 December 2026
+  (`docs/BUILD-MAC.md` has what was tried and what wasn't). A model 876 has not been tried from a Mac, and Erase and restore
+  has only run against the mock calculator.
 
-`tools/make-dist.sh`, run on a Mac, also makes a `casio-unlocked-macos-*.zip` beside the Windows and Linux downloads.
+`docs/BUILD-MAC.md` has the exact steps, from the payload to a zip with the app. `tools/make-dist.sh`, run on a Mac, also makes a `casio-unlocked-macos-*.zip` beside the Windows and Linux downloads.
 
 ## Questions
 
