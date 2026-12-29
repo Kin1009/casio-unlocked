@@ -349,8 +349,8 @@ fn config_blocks(img: &[u8], cfg: usize) -> Option<u32> {
     (c[0] == 0xE1 && c[1] < 0x80).then(|| u32::from(c[1]) << u32::from(c[8..10] == [0x41, 0x00]))
 }
 
-/// The 875's 15 MB 02.20 that ran on a real one (27 Dec 2026): SHA-256 from OS_START on.
-const TESTED_875_220: &str = "c02fa268e65b0d9c535365314459315b83ac49f98c66347cb9636a600b14b780";
+/// The 875's 15 MB 02.20 that ran on a real one (29 Dec 2026, with the add-in menu of 2.0.4): SHA-256 from OS_START on.
+const TESTED_875_220: &str = "301a68c9f3399d854c0f51bd30340c9134d2ae2f4e949c2a42aab805f482efaa";
 
 /// The storage unlock's OS writes on mock calcs with the whole 32 MB of flash: what's asked, what's blanked,
 /// in which order, and everything that has to stop before the first erase.
@@ -1169,6 +1169,8 @@ fn files_checks(check: &mut dyn FnMut(&str, bool, String)) {
             }
         }
     }
+    let at = |exe: &str| crate::log::place(std::path::Path::new(exe), Some("/Users/you".into())).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+    check("log: beside the app; for a Mac's .app in Library/Logs, not inside it", at("/a/casio-unlocked") == "/a/casio-unlocked.log" && at("/Applications/Casio Unlocked.app/Contents/MacOS/casio-unlocked") == "/Users/you/Library/Logs/casio-unlocked.log", at("/Applications/Casio Unlocked.app/Contents/MacOS/casio-unlocked"));
     check("permission: a Mac needs root to write, nothing else does", crate::device::can_write() == (!cfg!(target_os = "macos") || is_root()), String::new());
     let _ = fs::remove_dir_all(&base);
 }

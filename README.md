@@ -37,7 +37,7 @@ the app waits and tries again by itself, up to 3 more times. It never retries on
 
 **Supported:** model 876 on any OS version. Model 875 (the older screen) on CASIO's OS 02.00, 02.10 or 02.20 is
 **experimental**: CG100+ runs on it, but expect bugs. On 02.20 it gets 15 MB of storage, as an 876 does: installed on one
-real 875 on 27 December 2026. On 02.10 it gets 02.20 first and can have the 15 MB after that. On 02.00 the storage stays
+real 875 on 27 December 2026, and again with this version's add-in menu on 29 December. On 02.10 it gets 02.20 first and can have the 15 MB after that. On 02.00 the storage stays
 4.7 MB. Other models and versions are refused before anything is written.
 
 The other apps in Games and apps start on a model 875 with 02.00 and 02.20 in an emulator. That has not been tried
@@ -118,10 +118,12 @@ tools/make-dist.sh                                      # both builds, both self
 On macOS, build with the same `cargo build --release` command. The macOS binary uses
 `rusb` and needs no kernel driver, but writing an OS needs root: press Get permission in the app, or start it with
 `sudo`.
+For an app to give to others (the `.app`, its zip, what the payload needs, and what has been tried on a calculator):
+`docs/BUILD-MAC.md`.
 
 **A build you make yourself has not been through what a released download has.** Don't use it on a calculator
 unless its self-test passes with the real payload. The model 875 OS image with 15 MB of storage has its own case,
-which fails on purpose until that image has been tried on a real calculator.
+which passes only for the image that has run on a real one.
 
 `vendor/gpui` is gpui 0.2.2 with two changes: its Windows shaders are compiled at run time (D3DCompile), so the
 exe builds without fxc.exe, and on Linux its renderer makes a new window surface when the old one is lost.

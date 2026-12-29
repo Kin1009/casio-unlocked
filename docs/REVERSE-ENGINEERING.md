@@ -60,4 +60,5 @@ paths.
 A mock-selftest proves packet and file-check logic; it is not a substitute for hardware testing. On 20 Dec
 2026 the macOS x86_64 build was run as root against a real model 875 in OS Update mode: the flasher started, the
 calculator rebooted and came back on USB, and the OS and the storage were written. On 27 Dec 2026 a later macOS build
-wrote CASIO's 02.20 with the add-in menu and 15 MB of storage to a real 875, and its owner confirmed it.
+wrote CASIO's 02.20 with the add-in menu and 15 MB of storage to a real 875, and its owner confirmed it. On 29 Dec 2026 the
+image with the add-in menu of 2.0.4 went on the same 875 from USB Flash's Update: write verified, storage and files kept.
