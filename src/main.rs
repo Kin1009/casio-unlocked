@@ -15,6 +15,7 @@ mod layout;
 mod log;
 mod find;
 mod myfiles;
+mod notes;
 mod payload;
 mod proto;
 mod recover;

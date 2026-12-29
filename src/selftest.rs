@@ -28,6 +28,12 @@ pub fn run(capture: Option<&str>, dump_dir: Option<&str>) -> i32 {
         ok &= cond;
         println!("{:<56} {} {}", name, if cond { "ok" } else { "FAIL" }, detail);
     };
+    // While working on them; the whole test never says "PART".
+    if dump_dir.is_none() && std::env::args().any(|a| a == "--only-notes") {
+        notes_checks(&mut check);
+        println!("SELFTEST PART {}", if ok { "PASSED" } else { "FAILED" });
+        return !ok as i32;
+    }
 
     for (va, text) in [
         (0x18u8, "00070"),
@@ -286,6 +292,7 @@ pub fn run(capture: Option<&str>, dump_dir: Option<&str>) -> i32 {
     files_checks(&mut check);
     calclog_checks(&mut check);
     apps_checks(&mut check);
+    notes_checks(&mut check);
     usb_checks(&mut check);
     time_checks(&mut check);
     cgplus_checks(&mut check);
@@ -349,8 +356,8 @@ fn config_blocks(img: &[u8], cfg: usize) -> Option<u32> {
     (c[0] == 0xE1 && c[1] < 0x80).then(|| u32::from(c[1]) << u32::from(c[8..10] == [0x41, 0x00]))
 }
 
-/// The 875's 15 MB 02.20 that ran on a real one (27 Dec 2026): SHA-256 from OS_START on.
-const TESTED_875_220: &str = "c02fa268e65b0d9c535365314459315b83ac49f98c66347cb9636a600b14b780";
+/// The 875's 15 MB 02.20 that ran on a real one (29 Dec 2026, with the add-in menu of 2.0.4): SHA-256 from OS_START on.
+const TESTED_875_220: &str = "301a68c9f3399d854c0f51bd30340c9134d2ae2f4e949c2a42aab805f482efaa";
 
 /// The storage unlock's OS writes on mock calcs with the whole 32 MB of flash: what's asked, what's blanked,
 /// in which order, and everything that has to stop before the first erase.
@@ -1169,6 +1176,8 @@ fn files_checks(check: &mut dyn FnMut(&str, bool, String)) {
             }
         }
     }
+    let at = |exe: &str| crate::log::place(std::path::Path::new(exe), Some("/Users/you".into())).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+    check("log: beside the app; for a Mac's .app in Library/Logs, not inside it", at("/a/casio-unlocked") == "/a/casio-unlocked.log" && at("/Applications/Casio Unlocked.app/Contents/MacOS/casio-unlocked") == "/Users/you/Library/Logs/casio-unlocked.log", at("/Applications/Casio Unlocked.app/Contents/MacOS/casio-unlocked"));
     check("permission: a Mac needs root to write, nothing else does", crate::device::can_write() == (!cfg!(target_os = "macos") || is_root()), String::new());
     let _ = fs::remove_dir_all(&base);
 }
@@ -1383,6 +1392,116 @@ fn apps_checks(check: &mut dyn FnMut(&str, bool, String)) {
     let r = apps::install(&drive, 14_000_000, &apps::plan(Some("menu-876.bin"), &apps::no_picks()), &mut |_, _| {});
     check("apps: the new loader lands, the old one kept as .bak", r.is_ok() && fs::read(drive.join("mpm.bin")).ok().as_ref() == Some(&m876) && fs::read(drive.join("mpm.bin.bak")).ok() == Some(old_loader), format!("{r:?}"));
 
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// The notes for eActivity (src/notes.rs) on a folder standing in for the drive.
+fn notes_checks(check: &mut dyn FnMut(&str, bool, String)) {
+    use crate::notes::{self, DIR, RECORD};
+    use crate::storage::extra;
+    use std::fs;
+
+    let p = notes::pack();
+    let ids: Vec<&str> = p.units.iter().map(|u| u.id.as_str()).collect();
+    let pages = p.pages.iter().filter(|p| p.path.ends_with(".G4E")).count();
+    check("notes: the pages are there, a tick a subject, the Notes app's folders with one each", pages > 100 && ids.contains(&"CHEM") && ids.contains(&"NOTES/MATHS") && !ids.contains(&"NOTES") && p.units.iter().all(|u| !u.title.is_empty() && u.pages > 0), format!("{pages} pages: {ids:?}"));
+    let name = |n: &str| n.split_once('.').is_some_and(|(s, e)| (1..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_') && (e == "G4E" || n == "TITLE.TXT"));
+    check("notes: names the calculator takes, at most three folders deep", p.pages.iter().all(|p| p.path.split('/').count() <= 3 && p.path.rsplit('/').next().is_some_and(name) && !p.data.is_empty()), String::new());
+    let (Some(chem), Some(maths)) = (ids.iter().position(|i| *i == "CHEM"), ids.iter().position(|i| *i == "NOTES/MATHS")) else { return };
+
+    let base = std::env::temp_dir().join(format!("cu-selftest-notes-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    // What a folder of files takes in whole clusters, folders too.
+    fn room(d: &std::path::Path) -> u64 {
+        fs::read_dir(d).unwrap().flatten().map(|e| if e.path().is_dir() { 4096 + room(&e.path()) } else { extra("", e.metadata().unwrap().len(), None) }).sum()
+    }
+    let pick = |on: &[usize]| (0..ids.len()).map(|i| on.contains(&i)).collect::<Vec<bool>>();
+    let go = |root: &std::path::Path, on: &[bool], free: u64| {
+        let plan = notes::plan(root, on).map_err(|e| e.to_string())?;
+        notes::install(root, free, &plan, &mut |_| {}).map(|_| plan)
+    };
+    let ours = |f: &str| p.pages.iter().find(|p| p.path == f).map(|p| p.data.clone());
+    let at = |root: &std::path::Path, f: &str| fs::read(root.join(DIR).join(f)).ok();
+    let of = |id: &str| p.pages.iter().filter(|p| p.path.starts_with(&format!("{id}/"))).map(|p| p.path.as_str()).collect::<Vec<_>>();
+
+    // Beside pages of the person's own, on a calculator that never had them.
+    let drive = base.join("calc");
+    fs::create_dir_all(drive.join(DIR).join("CHEM")).unwrap();
+    let own = [("MINE.G4E", "a page of mine"), ("CHEM/MYLAB.G4E", "my lab"), ("CHEM/OTHER.TMP", "no page of ours")];
+    own.iter().for_each(|(n, t)| fs::write(drive.join(DIR).join(n), t).unwrap());
+    let mine = || own.iter().all(|(n, t)| at(&drive, n).as_deref() == Some(t.as_bytes()));
+    let on = pick(&[chem, maths]);
+    let need = notes::need(&notes::on_drive(&drive), &on);
+    let before = room(&drive);
+    let short = notes::plan(&drive, &on).map(|p| p.need).unwrap_or(0);
+    let r = go(&drive, &on, short.saturating_sub(1));
+    check("notes: one byte short: refused, nothing written", short > 0 && r.is_err() && room(&drive) == before && !drive.join(RECORD).exists(), format!("needs {short}"));
+    let r = go(&drive, &on, short);
+    let took = room(&drive) - before;
+    let all: Vec<&str> = of("CHEM").into_iter().chain(of("NOTES/MATHS")).chain(["NOTES/TITLE.TXT"]).collect();
+    check("notes: two subjects land byte for byte, with their folders' titles", r.is_ok() && all.iter().all(|f| at(&drive, f) == ours(f)), format!("{} files, {:?}", all.len(), r.as_ref().err()));
+    check("notes: no other subject does, nothing is left over, and the person's own files stay", mine() && !drive.join(DIR).join("NOTES/FURTHER").exists() && !crate::files::scan(&drive).unwrap().iter().any(|e| e.name.ends_with(".TMP") && e.name != "EACT/CHEM/OTHER.TMP"), String::new());
+    check("notes: they take no more room than was said, and it is said the same before the copy", took <= short && need >= took && need <= took + 65536, format!("took {took}, said {need}, checked {short}"));
+    let sizes = notes::on_drive(&drive);
+    check("notes: seen as there, the others not; again they need nothing", notes::installed(&sizes, chem) && notes::installed(&sizes, maths) && (0..ids.len()).filter(|i| notes::installed(&sizes, *i)).count() == 2 && notes::need(&sizes, &on) == 0, String::new());
+    check("notes: again on a full calculator: nothing to write", go(&drive, &on, 0).is_ok_and(|p| p.put.is_empty() && p.kept.is_empty()), String::new());
+
+    // Changed on the calculator: it stays, and is named. Also when the page is one this app never put there.
+    let (a, b) = (of("CHEM")[0], of("CHEM")[1]);
+    fs::write(drive.join(DIR).join(a), b"changed by hand").unwrap();
+    fs::remove_file(drive.join(DIR).join(b)).unwrap();
+    let r = go(&drive, &on, 1 << 20);
+    check("notes: a page changed on the calculator stays and is named, a missing one comes back", r.as_ref().is_ok_and(|p| p.kept == [a] && p.put.len() == 1) && at(&drive, a).as_deref() == Some(b"changed by hand") && at(&drive, b) == ours(b), String::new());
+    let r = go(&drive, &on, 1 << 20);
+    check("notes: and so it does the next time", r.is_ok_and(|p| p.kept == [a] && p.put.is_empty()) && at(&drive, a).as_deref() == Some(b"changed by hand"), String::new());
+    fs::write(drive.join(DIR).join(a), ours(a).unwrap()).unwrap();
+
+    // What an earlier version put there: replaced when it has another text now, taken off when its name is gone. The record is
+    // made as that version would have made it.
+    let (old, left) = (b"what the page said before".to_vec(), "CHEM/99GONE.G4E");
+    fs::write(drive.join(DIR).join(b), &old).unwrap();
+    fs::write(drive.join(DIR).join(left), &old).unwrap();
+    let rec = fs::read_to_string(drive.join(RECORD)).unwrap_or_default();
+    let line = |f: &str| format!("{}\r\n", notes::mark(f, &old));
+    fs::write(drive.join(RECORD), rec.replacen("[CHEM]\r\n", &format!("[CHEM]\r\n{}{}", line(b), line(left)), 1)).unwrap();
+    let r = go(&drive, &on, 1 << 20);
+    check("notes: an earlier version's page is replaced, one that is no more goes, the person's stay", r.is_ok_and(|p| p.kept.is_empty() && p.gone == [left]) && at(&drive, b) == ours(b) && at(&drive, left).is_none() && mine(), String::new());
+    let r = go(&drive, &pick(&[maths]), 0);
+    fs::write(drive.join(DIR).join(b), &old).unwrap();
+    let again = go(&drive, &on, 1 << 20);
+    check("notes: the record forgets old versions, and keeps the subjects that weren't ticked", r.is_ok() && again.is_ok_and(|p| p.kept == [b]) && fs::read_to_string(drive.join(RECORD)).is_ok_and(|t| t.contains("[CHEM]") && t.contains("[NOTES/MATHS]")), String::new());
+
+    // The cable pulled at any point: the next copy finishes it and takes nothing for the person's.
+    let mut ok = true;
+    for stop in [0, 1, 5, 11, 30, 49] {
+        let root = base.join(format!("cut{stop}"));
+        fs::create_dir_all(&root).unwrap();
+        let plan = notes::plan(&root, &on).unwrap();
+        let mut n = 0;
+        let cut = notes::install_until(&root, 1 << 30, &plan, &mut |_| {}, &mut || {
+            n += 1;
+            if n > stop { Err(std::io::Error::other("cable")) } else { Ok(()) }
+        });
+        let r = go(&root, &on, 1 << 30);
+        ok &= cut.is_err() && r.is_ok_and(|p| p.kept.is_empty()) && all.iter().all(|f| at(&root, f) == ours(f)) && !crate::files::scan(&root).unwrap().iter().any(|e| e.name.ends_with(".TMP"));
+    }
+    check("notes: cut off anywhere, the next copy finishes it", ok, String::new());
+
+    // Together with the apps: one space check, and nothing of either when it fails.
+    let root = base.join("both");
+    fs::create_dir_all(&root).unwrap();
+    let list = [("Pips.g3a", "Pips.g3a")];
+    let n = notes::plan(&root, &on).unwrap().need + extra("", payload::size("Pips.g3a"), None);
+    let r = apps::install_with(&root, n - 1, &list, &[], &on, &mut |_, _| {});
+    let refused = matches!(r, Err(apps::Fail::NoSpace { need, .. }) if need == n) && fs::read_dir(&root).unwrap().count() == 0;
+    let mut last = (0, 0);
+    let mut steady = true;
+    let r = apps::install_with(&root, n, &list, &[], &on, &mut |a, t| {
+        steady &= a >= last.0 && a <= t && (last.1 == 0 || last.1 == t);
+        last = (a, t);
+    });
+    check("notes: with an app: one space check for both, then both, and one bar for both", refused && r.is_ok_and(|d| d.notes == all.len() + 1 && d.kept.is_empty()) && root.join("Pips.g3a").exists() && at(&root, a) == ours(a) && steady && last.0 == last.1, format!("needs {n}, bar {last:?}"));
+    check("notes: without a tick nothing is made", apps::install_with(&base, 0, &[], &[], &pick(&[]), &mut |_, _| {}).is_ok() && !base.join(DIR).exists() && !base.join(RECORD).exists(), String::new());
     let _ = fs::remove_dir_all(&base);
 }
 
@@ -1621,7 +1740,7 @@ fn cgplus_checks(check: &mut dyn FnMut(&str, bool, String)) {
 
     // --- choices
     // The rows here are the two parts that may be left out: bbb, ccc.
-    let ticks = |on: &[bool]| Ticks { on: on.to_vec(), board: vec![None; on.len()] };
+    let ticks = |on: &[bool]| Ticks { on: on.to_vec(), board: vec![None; on.len()], files: None };
     let id = |l: &List, t: &Ticks| l.parts.iter().zip(l.wanted(t, true)).filter(|(_, on)| *on).map(|(p, _)| p.id.clone()).collect::<Vec<_>>().join(" ");
     let none = OnCalc::default();
     check("cg100+: first ticks: needed parts and the defaults", id(&l1, &picks(&l1, &none, true, 9_000_000)) == "core aaa bbb", String::new());
@@ -1862,7 +1981,7 @@ fn cgplus_checks(check: &mut dyn FnMut(&str, bool, String)) {
         }
         check(&format!("cg100+: cable out at each step, {what}: message, then one press repairs"), cuts > 5 && bad.is_empty(), format!("{cuts} places, CG100+ still starts after {old_whole} {bad:?}"));
     }
-    let r = Record { version: "2.0.0".into(), writing: false, core: sha.clone(), parts: vec![("a".into(), true), ("b".into(), false)], subjects: vec![("maths".into(), Some("edexcel".into())), ("physics".into(), Some(String::new())), ("biology".into(), None)], tell: false, files: vec!["CGOS.g3a".into()] };
+    let r = Record { version: "2.0.0".into(), writing: false, core: sha.clone(), parts: vec![("a".into(), true), ("b".into(), false)], subjects: vec![("maths".into(), Some("edexcel".into())), ("physics".into(), Some(String::new())), ("biology".into(), None)], tell: false, files: vec!["CGOS.g3a".into()], own: vec![("cgx".into(), true), ("cgy".into(), false)] };
     check("cg100+: the record reads back; one cut short asks for a repair", Record::parse(&r.text()) == r && Record::parse(&r.text()[..20]).writing && Record::parse("").writing && Record::parse(&r.text().replace("CGOS.g3a", "CG100P.CFG")).files.is_empty(), String::new());
     let _ = fs::remove_dir_all(&base);
 }
@@ -1965,6 +2084,39 @@ fn subject_checks(check: &mut dyn FnMut(&str, bool, String)) {
     let c = l2.carry(&l1, &t, picks(&l2, &none, true, 14_000_000));
     check("subjects: another list in between keeps the answers", show(&l2, &c) == show(&l1, &t), show(&l2, &c));
 
+    // --- every file with a tick of its own. "must": only the core and Python can't be left out.
+    let lm = parse_list(&t1.replace(r#""needed":true"#, r#""must":false,"needed":true"#).replacen(r#""must":false"#, r#""must":true"#, 1).replacen(r#""id":"cgpython""#, r#""must":true,"id":"cgpython""#, 1)).expect("a list with must");
+    let at = |l: &List, id: &str| l.parts.iter().position(|p| p.id == id).expect("a part");
+    let wm = |t: &Ticks| lm.parts.iter().zip(lm.wanted(t, true)).filter(|x| x.1).map(|x| x.0.id.clone()).collect::<Vec<_>>().join(" ");
+    check("files: an older list's needed parts can't be left out", l1.parts[at(&l1, "cgmaths")].must && !lm.parts[at(&lm, "cgmaths")].must, String::new());
+    let mut a = picks(&lm, &none, true, 14_000_000);
+    lm.set_all(&mut a, true, true);
+    check("files: all of them", wm(&a).split(' ').count() == lm.parts.len() && a.on.iter().all(|x| *x), wm(&a));
+    let mut s = a.clone();
+    lm.set_all(&mut s, true, false);
+    check("files: all of them on 4.7 MB leaves out what is for 15 MB", !lm.wanted(&s, false)[at(&lm, "cggiac")] && lm.wanted(&s, false)[at(&lm, "cglangvi")], String::new());
+    let mut b = a.clone();
+    lm.set_all(&mut b, false, true);
+    check("files: none leaves what CG100+ can't do without, and no subject", wm(&b) == "cgos cgpython" && lm.answers(&b).is_none(), wm(&b));
+    lm.set_file(&mut b, at(&lm, "cgpython"), false, true);
+    check("files: what can't be left out stays", wm(&b) == "cgos cgpython", wm(&b));
+    lm.set_file(&mut b, at(&lm, "cgdisc"), true, true);
+    check("files: a file brings the one it needs, whose subject stays unticked", wm(&b) == "cgos cgpython cgcs cgdisc" && show(&lm, &b) == "further=aqa cgpython", format!("{} / {}", wm(&b), show(&lm, &b)));
+    lm.set_file(&mut b, at(&lm, "cgcs"), false, true);
+    check("files: without a file goes what needs it, and the subject with its last file", wm(&b) == "cgos cgpython" && show(&lm, &b) == "cgpython", format!("{} / {}", wm(&b), show(&lm, &b)));
+    lm.set_file(&mut b, at(&lm, "cgphys"), true, true);
+    lm.set_file(&mut b, at(&lm, "cgapps"), true, true);
+    check("files: a subject's file ticks the subject", show(&lm, &b) == "physics cgpython cgapps", show(&lm, &b));
+    let row = |l: &List, id: &str| l.rows().iter().position(|r| r.id == id).expect("a row");
+    let mut c = b.clone();
+    lm.set_row(&mut c, row(&lm, "further"), true, true);
+    check("files: a subject ticked afterwards brings its files", wm(&c) == "cgos cgpython cgmaths cgfurth cgphys cgcs cgdisc cgapps", wm(&c));
+    lm.set_row(&mut c, row(&lm, "physics"), false, true);
+    check("files: a subject unticked afterwards takes its files along", !wm(&c).contains("cgphys") && wm(&c).contains("cgfurth"), wm(&c));
+    let c2 = l2.carry(&lm, &b, picks(&l2, &none, true, 14_000_000));
+    let w2 = l2.wanted(&c2, true);
+    check("files: another list in between keeps them, and a new subject isn't ticked by itself", w2[at(&l2, "cgphys")] && !w2[at(&l2, "cgfurth")] && !w2[at(&l2, "cggiac")] && !w2[at(&l2, "cggeo")], show(&l2, &c2));
+
     // --- on a drive
     let own = f1[0].1.as_slice();
     let mine: &[(&str, &[u8])] = &[("CG100P.CFG", b"settings"), ("CG100P.VAR", b"variables"), ("NOTES.TXT", b"mine"), ("CGMINE.TXT", b"mine too")];
@@ -2041,9 +2193,46 @@ fn subject_checks(check: &mut dyn FnMut(&str, bool, String)) {
     let root = drive("v102", &[mine, &[("mpm.bin", own), ("CGOS.g3a", &one)]].concat());
     check("subjects: from 1.0.2 the question comes once", state(&root, &l1k) == Home::Update(Some("1.0.2".into())) && asks(&l1k, &look(&root).plus, true) && show(&l1k, &now(&root, &l1k)) == "maths=aqa cgpython cgapps cggiac cgprob", String::new());
 
+    // --- chosen file by file
+    let root = drive("own", mine);
+    let mut e = now(&root, &lm);
+    lm.set_all(&mut e, true, true);
+    let r = go(&root, &lm, &e, true, 14_000_000, usize::MAX);
+    check("files: all of them go on", r.is_ok() && cgps(&root) == "APPS CS DISC FURTH GIAC LANGVI MATHS PHYS PROB PYTHON", format!("{r:?} {}", cgps(&root)));
+    let _ = fs::remove_file(root.join(ANSWERS));
+    let mut e = now(&root, &lm);
+    for id in ["cgmaths", "cgapps"] {
+        lm.set_file(&mut e, at(&lm, id), false, true);
+    }
+    let r = go(&root, &lm, &e, !lm.same_subjects(&now(&root, &lm), &e), 14_000_000, usize::MAX);
+    check("files: what is unticked comes off, with what needs it; nothing else does", r.is_ok() && cgps(&root) == "CS DISC LANGVI PHYS PROB PYTHON" && safe(&root), format!("{r:?} {}", cgps(&root)));
+    let _ = fs::remove_file(root.join(ANSWERS));
+    check("files: a file left out is no fault, and the page shows the choice again", state(&root, &lm) == Home::Current("2.0.0".into()) && wm(&now(&root, &lm)) == wm(&e) && !changes(&plan(&lm, &now(&root, &lm), &look(&root).plus, true, false), &look(&root).plus), format!("{:?} {}", state(&root, &lm), wm(&now(&root, &lm))));
+    let lm2 = parse_list(&t2.replace(r#""needed":true"#, r#""must":false,"needed":true"#).replacen(r#""must":false"#, r#""must":true"#, 1)).expect("a later list with must");
+    let mut cuts = 0;
+    let mut bad = vec![];
+    loop {
+        let root = drive("own-pull", mine);
+        go(&root, &lm, &e, true, 14_000_000, usize::MAX).expect("goes on");
+        let _ = fs::remove_file(root.join(ANSWERS));
+        let up = now(&root, &lm2);
+        if go(&root, &lm2, &up, false, 14_000_000, cuts).is_ok() {
+            check("files: an update keeps the choice, and what's new in it isn't a subject by itself", cgps(&root) == "CS DISC LANGVI PHYS PROB PYTHON" && state(&root, &lm2) == Home::Current("2.1.0".into()) && safe(&root), cgps(&root));
+            break;
+        }
+        if cuts > 0 {
+            let r = go(&root, &lm2, &now(&root, &lm2), false, 14_000_000, usize::MAX);
+            if r.is_err() || cgps(&root) != "CS DISC LANGVI PHYS PROB PYTHON" || state(&root, &lm2) != Home::Current("2.1.0".into()) {
+                bad.push(format!("step {cuts}: {r:?} {}", cgps(&root)));
+            }
+        }
+        cuts += 1;
+    }
+    check("files: cable out at each step of that update: one press mends it, with the same files", cuts > 5 && bad.is_empty(), format!("{cuts} places {bad:?}"));
+
     // --- 4.7 MB: what doesn't fit is refused before anything changes
     let stock = apps::look_sized(&drive("small", mine), 1_800_000, STOCK_BYTES);
-    let all = Ticks { on: vec![true; l1.rows().len()], board: vec![Some(0); l1.rows().len()] };
+    let all = Ticks { on: vec![true; l1.rows().len()], board: vec![Some(0); l1.rows().len()], files: None };
     let p = plan(&l1, &all, &stock.plus, false, true);
     check("subjects: 4.7 MB: all of it is counted before copying, without what is for 15 MB", p.more > 1_800_000 && !p.want.iter().any(|f| f.name == "CGGIAC.CGP"), format!("{}", p.more));
 

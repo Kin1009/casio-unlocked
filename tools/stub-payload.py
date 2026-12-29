@@ -9,7 +9,7 @@ Nothing in it is CASIO's or anybody's app: each file is a pattern of bytes with 
 (size, version text, model ID, checksum, the ten bytes of the storage setting, an add-in's header). The build knows it
 (payload/STANDIN, build.rs): it refuses to open a real calculator or its drive, so these files can't end up on one.
 For a real build use tools/pack-payload.sh (README.md)."""
-import hashlib, json, os, struct, subprocess, sys
+import hashlib, importlib.util, json, os, struct, subprocess, sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 SAYS = b"MADE-UP FILE of tools/stub-payload.py, NOT CASIO'S, NOT AN APP. "
@@ -149,6 +149,21 @@ def eact():
     return ("." if any(f["name"].startswith(".") for p in rows for f in p["files"]) else "") + "CGEACT.CGP"
 
 
+def notes():
+    """The pages for eActivity (tools/pack-notes.py): made-up ones in folders like the real ones."""
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location("pack_notes", ROOT + "/tools/pack-notes.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    out = {"NOTES/TITLE.TXT": b"Notes\n", "NOTES/EVERYKIN.G4E": plain("EVERYKIN", 700)}
+    for n, (folder, title, pages) in enumerate([("CHEM", "Chemistry", 9), ("CPPVI", "C++ Vi\u1ec7t", 6), ("CPPVI/01CPPBAS", "C\u01a1 b\u1ea3n", 12),
+                                               ("NOTES/FURTHER", "Further Maths", 90), ("NOTES/MATHS", "A-level Maths", 40)]):
+        out[folder + "/TITLE.TXT"] = title.encode() + b"\n"
+        for k in range(pages):
+            out[f"{folder}/{k + 1:02}PAGE.G4E"] = plain(f"{folder} {k}", 300 + (k * 977 + n * 131) % 6000)
+    return tool.pack(out)
+
+
 def payload():
     to = ROOT + "/payload"
     if os.path.exists(to + "/SHA256SUMS"):
@@ -169,6 +184,7 @@ def payload():
              "menu-876.bin": plain("mpm.bin", LOADER), "menu-875.bin": plain("mpm.bin", LOADER),
              **{n: addin(n, s) if n.endswith(".g3a") else plain(n, s) for n, s in APPS.items()},
              "EACT.g3a": addin("EACT.g3a", EACT["EACT.g3a"], b"CGSET:0eac7000"), eact(): part("CGEACT.CGP", EACT["CGEACT.CGP"], "0eac7000"),
+             "NOTES.BIN": notes(),
              "os-2.20-stock-876.bin.patch": patch(cu876, stock876), "os-2.00-stock-875.bin.patch": patch(cu875, stock875),
              "os-2.20-cu-875.bin.patch": patch(cu876, as875(cu876)), "os-2.20-cu-876-storage.bin.patch": patch(cu876, big), **cgplus()}
     whole = {"os-2.20-cu-876.bin": cu876, "os-2.00-cu-875.bin": cu875, "os-2.20-stock-876.bin": stock876, "os-2.00-stock-875.bin": stock875,

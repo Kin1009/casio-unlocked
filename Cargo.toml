@@ -26,7 +26,7 @@ hayro = "0.10"
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-rusb = "0.9"
+rusb = { version = "0.9", features = ["vendored"] }   # libusb inside the app: other Macs have none
 # Shaders made when the app starts, so no Metal tools are needed to build it.
 gpui = { version = "0.2.2", default-features = false, features = ["font-kit", "runtime_shaders"] }
 

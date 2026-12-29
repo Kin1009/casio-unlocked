@@ -35,6 +35,10 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 ALWAYS = ("CGTEST.CGP", "CGDOCS.CGP")
 
 
+# All a CG100+ can't do without beside its core: nobody can untick these, not even file by file.
+MUST = ("CGCASIO.CGP",)
+
+
 def plain(name):
     """A part file's name without the dot that hides it on the calculator (".CGMATHS.CGP"; before 29 Dec 2026 there was none)."""
     return name.removeprefix(".")
@@ -133,14 +137,14 @@ def make(build, date, news, entry):
         return [f]
 
     parts = [{"id": ident(core["file"]), "title": "CG100+", "about": core.get("about", "Calculate, graphs, search and settings."),
-              "needed": True, "on": True, "files": files(core)}]
+              "needed": True, "must": True, "on": True, "files": files(core)}]
     for p in pj["parts"]:
         with open(os.path.join(build, p["file"]), "rb") as f:
             h = f.read(0x60)
         if h[:7] != b"CGPARTS" or h[0x10:0x18].decode() != p.get("mark", pj["set"]):
             sys.exit(f"cgplus-list.py: {p['file']} isn't a part of this build")
         # What is only for the 15 MB storage is ticked there (PARTS-FORMAT.md, giac).
-        q = {"id": ident(p["file"]), "title": title(p), "about": p["about"], "needed": required(p),
+        q = {"id": ident(p["file"]), "title": title(p), "about": p["about"], "needed": required(p), "must": plain(p["file"]) in MUST,
              "on": (p["default"] or "storage" in p) and plain(p["file"]) != "CGCAS.CGP", "needs": [ident(n) for n in p.get("needs", [])], "files": files(p)}
         if p.get("subject"):
             q.update(subject=p["subject"], level=p["level"], boards=p["boards"])
