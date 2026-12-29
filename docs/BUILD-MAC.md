@@ -1,6 +1,8 @@
 # Building the Mac app
 
-DRAFT: the commands marked (*) have not been run from a fresh clone yet.
+Where these steps stand on 29 December 2026: the source builds on an Intel Mac, and that build has written the OS to a real
+875. The commands marked (*) have not been run on a Mac as they stand here: the build with the notes for eActivity in it, and
+the script that makes the `.app`. On Linux this version builds, and its self-test passes with the made-up payload.
 
 The Mac app is this repository plus the same `payload/` the Windows and Linux builds use. Nothing in `payload/` depends on the
 platform. With the made-up payload (`tools/stub-payload.py`) the app builds and its self-test runs, but it refuses every real
@@ -73,6 +75,7 @@ Apple silicon: `cargo build --release --target aarch64-apple-darwin` on or for s
 
 ```sh
 tools/make-app.sh target/release/casio-unlocked     # (*) dist/Casio Unlocked.app and dist/casio-unlocked-macos-ARCH.zip
+tools/try-app.sh dist/casio-unlocked-macos-*.zip     # (*) unzips it, checks the signature, starts it; it must stay open
 ```
 
 It signs ad-hoc, which needs no Apple account. It isn't notarised, so on first start macOS blocks it: unzip, move the app to
@@ -87,7 +90,13 @@ No driver has to be installed; CASIO's fxASPIDriver2 has to be off. The app does
 A Mac runner can compile it and run the self-test with the made-up payload. It can't make the real app from this repository
 alone, because `payload/` isn't in it. That takes a private place for the payload that the workflow may read, or a Mac.
 Runner names on 29 December 2026: `macos-15-intel` and `macos-26-intel` for Intel, `macos-15` and `macos-26` for Apple silicon
-([GitHub's list](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)). No run on them has been tried.
+([GitHub's list](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)).
+
+`.github/workflows/mac.yml` does it on both kinds: build, self-test, `tools/make-app.sh`, then `tools/try-app.sh` starts the app
+out of its zip and looks if it stays open; last, one app for both kinds. It runs on pull requests that touch the code, and by
+hand (Actions, mac, Run workflow). **It has not run yet.** On 29 December 2026 GitHub
+found no free Mac for it in four tries over an hour, with macOS 15 and 26, Intel and Apple silicon. Such a job ends as cancelled
+after 15 minutes, with no steps: that says nothing about the code.
 
 ## What has been tried where, on a Mac
 
