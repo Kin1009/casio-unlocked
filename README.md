@@ -1,7 +1,7 @@
 # Casio Unlocked installer
 
 [![Discord](https://img.shields.io/badge/Discord-Join%20Casio%20Unlocked-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/RHapgDBtj7)
-[![Download](https://img.shields.io/badge/Download-casio--unlocked.pages.dev-ff1a08?style=for-the-badge)](https://casio.sayer.dev/)
+[![Download](https://img.shields.io/badge/Download-casio.sayer.dev-ff1a08?style=for-the-badge)](https://casio.sayer.dev/)
 
 **Help, bug reports and new apps: [join the Discord](https://discord.gg/RHapgDBtj7)**.
 
