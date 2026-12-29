@@ -56,11 +56,18 @@ fn all_names() -> impl Iterator<Item = &'static str> {
     std::iter::once("mpm.bin").chain(APPS.iter().flat_map(|a| a.files.iter().copied()))
 }
 
-/// eActivity's part under its other name (with or without a dot), as an older version put it there: its path and size.
-fn old_eact(root: &Path) -> Option<(PathBuf, u64)> {
-    let p = root.join(cgplus::other_name(payload::EACT_PART)?);
+/// An app's file under the name an older version gave it, its path and size: eActivity's part with or without a dot,
+/// and Science, which was Science.g3a at first (ours only: another add-in of that name stays).
+fn old_copy(root: &Path, name: &str) -> Option<(PathBuf, u64)> {
+    let was = match name {
+        payload::EACT_PART => cgplus::other_name(name)?,
+        ".CGVNSCI.g3a" => "Science.g3a".into(),
+        _ => return None,
+    };
+    let p = root.join(was);
     let n = fs::metadata(&p).ok()?.len();
-    Some((p, n))
+    let ours = |d: Vec<u8>| cgplus::whole_addin(&d) && d[0x40..0x48] == *b"Science\0" && d.windows(8).any(|w| w == b"CGBUILD:");
+    (name == payload::EACT_PART || files::read_drive(&p).is_ok_and(ours)).then_some((p, n))
 }
 
 /// Reads the drive: free space, which menu, which of our files are there and whether they're current.
@@ -83,11 +90,13 @@ pub fn look_sized(root: &Path, free: u64, total: u64) -> Look {
         let same = name != "mpm.bin" && m.len() == payload::size(name) && files::read_drive(&root.join(name)).ok().zip(payload::get(name).ok()).is_some_and(|(a, b)| a == b);
         have.push((name, m.len(), same));
     }
-    // Only eActivity's part under its other name: that copy's room is the new one's (install_all).
-    if have.iter().all(|h| h.0 != payload::EACT_PART)
-        && let Some(m) = old_eact(root)
-    {
-        have.push((payload::EACT_PART, m.1, false));
+    // Only an old copy under another name: its room is the new one's (install_all).
+    for name in all_names() {
+        if have.iter().all(|h| h.0 != name)
+            && let Some(m) = old_copy(root, name)
+        {
+            have.push((name, m.1, false));
+        }
     }
     let old_loader = on_drive.as_deref().is_some_and(payload::old_loader);
     let cgos = files::read_drive(&root.join(cgplus::CORE)).ok();
@@ -172,18 +181,18 @@ pub fn install_all(root: &Path, mut free: u64, list: &[(&str, &str)], mine: &[cr
         files.push(Copy { name: dst.to_string(), data });
     }
     let need = storage::bytes_needed(root, &files);
-    // An old copy of eActivity's part goes once the new one was read back, or first when both don't fit.
-    let old = old_eact(root).filter(|_| list.iter().any(|f| f.1 == payload::EACT_PART));
-    let gone = |e: &Option<(PathBuf, u64)>| e.as_ref().map_or(Ok(()), |o| fs::remove_file(&o.0)).map_err(|e| Fail::Io(e.to_string()));
+    // Old copies under another name go once the new files were read back, or first when both don't fit.
+    let mut old: Vec<_> = list.iter().filter_map(|f| old_copy(root, f.1)).collect();
+    let gone = |old: &[(PathBuf, u64)]| old.iter().try_for_each(|o| fs::remove_file(&o.0)).map_err(|e| Fail::Io(e.to_string()));
     if need + mine_need > free {
-        let back = old.as_ref().map_or(0, |o| storage::extra("", o.1, None));
+        let back = old.iter().map(|o| storage::extra("", o.1, None)).sum::<u64>();
         if need + mine_need > free + back {
             return Err(Fail::NoSpace { need: (need + mine_need).saturating_sub(back), free });
         }
         gone(&old)?;
+        old.clear();
         free += back;
     }
-    let old = old.filter(|o| o.0.exists());
     storage::copy_all(root, &files, progress).map_err(|e| Fail::Io(e.to_string()))?;
     gone(&old)?;
     if mine.is_empty() {

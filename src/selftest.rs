@@ -1345,12 +1345,26 @@ fn apps_checks(check: &mut dyn FnMut(&str, bool, String)) {
     // Not enough room for the old copy and the new one: the old one makes room, but only when that is enough.
     let part = payload::size(now);
     fs::remove_file(drive.join(now)).unwrap();
-    fs::write(drive.join(was), vec![7u8; part as usize - 9000]).unwrap();
+    fs::write(drive.join(was), vec![7u8; (part.div_ceil(4096) as usize - 3) * 4096]).unwrap();
     let small = apps::install(&drive, 8192, &both, &mut |_, _| {});
     let stays = matches!(small, Err(apps::Fail::NoSpace { .. })) && drive.join(was).exists() && !drive.join(now).exists();
     let need = apps::look(&drive, 0).need(&both);
     let r = apps::install(&drive, 12288, &both, &mut |_, _| {});
     check("apps: a full calculator: eActivity's old part makes room for the new one, or nothing changes", stays && need == 12288 && r.is_ok() && !drive.join(was).exists() && apps::look(&drive, 0).installed(ea), format!("{stays} {need} {r:?}"));
+    // Science had the name Science.g3a at first: both would show in the menu. Somebody else's Science.g3a stays.
+    let sci = apps::plan(None, &APPS.iter().map(|a| a.key == "science").collect::<Vec<_>>());
+    let ours = payload::get(".CGVNSCI.g3a").unwrap();
+    let mut theirs = ours.clone();
+    theirs[0x40..0x47].copy_from_slice(b"Physics");
+    let got: Vec<_> = [&ours, &theirs]
+        .map(|old| {
+            fs::write(drive.join("Science.g3a"), old).unwrap();
+            let _ = fs::remove_file(drive.join(".CGVNSCI.g3a"));
+            let r = apps::install(&drive, 20_000_000, &sci, &mut |_, _| {});
+            (r.is_ok() && fs::read(drive.join(".CGVNSCI.g3a")).ok().as_ref() == Some(&ours), drive.join("Science.g3a").exists())
+        })
+        .to_vec();
+    check("apps: Science takes its old Science.g3a away, and nobody else's", got == [(true, false), (true, true)], format!("{got:?}"));
     check("apps: eActivity goes on with its part, the part first", both == [(now, now), ("EACT.g3a", "EACT.g3a")] && mended, format!("{both:?}"));
 
     // Add apps on a nearly full drive: refused before anything is written.
