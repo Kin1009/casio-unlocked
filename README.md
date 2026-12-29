@@ -174,6 +174,8 @@ ported over by hand: keep each one small and about one thing, and say what was r
 - [NESizm](https://github.com/tswilliamson/nesizm) and [Prizoop](https://github.com/tswilliamson/prizoop) by Tim Williamson (MIT), CG100 ports by xamero; Prizoop changed here to start on OS 02.00 too (`tools/fix-prizoop.py`).
 - [Abyss](https://github.com/TheoPetreanu/abyss-cg100) by ~TanksForDying (GPL-2.0-or-later), after Krillion. ABYSS.DAT is CC BY-SA 4.0, with word frequencies from [wordfreq](https://github.com/rspeer/wordfreq) by Robyn Speer and words from [SCOWL](http://wordlist.aspell.net/).
 
+- [Kin](https://github.com/Kin1009): 15 MB of storage for the model 875 on 02.20, eActivity in Games and apps, the
+  macOS version and Erase and restore.
 - [FL74](https://github.com/FL74): how a model 875 on OS 02.20 can run add-ins, and the tests of it on their own calculator.
 - [CG100+](https://github.com/PointOfPressure/cg100-plus): PointOfPressure, Criftal, Kin and bash-zip.
 
