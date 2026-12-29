@@ -56,18 +56,11 @@ fn all_names() -> impl Iterator<Item = &'static str> {
     std::iter::once("mpm.bin").chain(APPS.iter().flat_map(|a| a.files.iter().copied()))
 }
 
-/// An app's file under the name an older version gave it, its path and size: eActivity's part with or without a dot,
-/// and Science, which was Science.g3a at first (ours only: another add-in of that name stays).
+/// An app's file under the name an older version gave it, its path and size: eActivity's part with or without a dot.
 fn old_copy(root: &Path, name: &str) -> Option<(PathBuf, u64)> {
-    let was = match name {
-        payload::EACT_PART => cgplus::other_name(name)?,
-        ".CGVNSCI.g3a" => "Science.g3a".into(),
-        _ => return None,
-    };
-    let p = root.join(was);
+    let p = root.join(cgplus::other_name(name).filter(|_| cgplus::eact_part(name))?);
     let n = fs::metadata(&p).ok()?.len();
-    let ours = |d: Vec<u8>| cgplus::whole_addin(&d) && d[0x40..0x48] == *b"Science\0" && d.windows(8).any(|w| w == b"CGBUILD:");
-    (name == payload::EACT_PART || files::read_drive(&p).is_ok_and(ours)).then_some((p, n))
+    Some((p, n))
 }
 
 /// Reads the drive: free space, which menu, which of our files are there and whether they're current.

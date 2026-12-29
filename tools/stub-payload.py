@@ -19,7 +19,7 @@ sha = lambda d: hashlib.sha256(d).hexdigest()
 # The sizes are about the real ones: what fits on a calculator, and what doesn't, stays as it is.
 APPS = {"CGDoom.g3a": 276376, "DOOM1.WAD": 258117, "BadApple.g3a": 69724, "BADAPPLE.BIN": 32020, "NESizm.g3a": 241116, "Prizoop.g3a": 270912,
         "Abyss.g3a": 230064, "ABYSS.DAT": 97596, "Pips.g3a": 282252, "Duet.g3a": 152072, "Maverick.g3a": 138244, "MOMENTO.g3a": 170756,
-        "DCGE.g3a": 100408, ".CGVNSCI.g3a": 200000, "ProtoMin.g3a": 107060}
+        "DCGE.g3a": 100408, "ProtoMin.g3a": 107060}
 PARTS = {"CGOS.g3a": 2012064, "CGPYTHON.CGP": 209000, "CGMATHS.CGP": 899468, "CGFURTH.CGP": 471656, "CGGIAC.CGP": 3134688, "CGGCSE.CGP": 229412}
 EACT = {"EACT.g3a": 1805864, "CGEACT.CGP": 2474836}      # eActivity: an add-in and a part of its own
 bare = lambda name: name.removeprefix(".")              # the parts are .CG*.CGP; before 29 Dec 2026 there was no dot

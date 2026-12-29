@@ -617,6 +617,17 @@ pub struct OnCalc {
     pub parts: Vec<(String, String, bool)>,
     /// Every file on the drive: (name, size).
     pub files: Vec<(String, u64)>,
+    /// Our Science add-in, under either name it had (SCIENCE).
+    pub science: Vec<String>,
+}
+
+/// The Vietnamese school pages were an add-in of their own for a while, under these names. Now they are CG100+'s part VIET.
+const SCIENCE: [&str; 2] = ["Science.g3a", ".CGVNSCI.g3a"];
+const VIET: &str = "CGVN.CGP";
+
+/// Is it ours, and not another add-in called Science? Ours have a build id.
+fn our_science(d: &[u8]) -> bool {
+    whole_addin(d) && d[0x40..0x48] == *b"Science\0" && d.windows(8).any(|w| w == b"CGBUILD:")
 }
 
 pub fn whole_addin(d: &[u8]) -> bool {
@@ -638,6 +649,7 @@ pub fn read_calc(root: &Path, core: Option<&[u8]>, loader: Option<&[u8]>) -> OnC
         core: core.map(|d| (payload::sha256_hex(d), whole_addin(d))),
         record: files::read_drive(&root.join(RECORD)).ok().map(|d| Record::parse(&String::from_utf8_lossy(&d))),
         loader: loader.map(payload::sha256_hex),
+        science: SCIENCE.iter().filter(|n| files::read_drive(&root.join(n)).is_ok_and(|d| our_science(&d))).map(|n| n.to_string()).collect(),
         files: files.into_iter().map(|e| (e.name, e.size)).collect(),
     }
 }
@@ -763,6 +775,10 @@ fn ours(list: &List, on: &OnCalc) -> Vec<String> {
         if !eact_part(&n) && !v.iter().any(|x| x.eq_ignore_ascii_case(&n)) {
             v.push(n);
         }
+    }
+    // A list with the Vietnamese pages takes the place of the add-in that had them.
+    if list.parts.iter().flat_map(|p| &p.files).any(|f| part_name(&f.name) == Some(VIET)) {
+        v.extend(on.science.iter().cloned());
     }
     v
 }

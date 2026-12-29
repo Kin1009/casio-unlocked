@@ -11,7 +11,6 @@ This is [Kin](https://github.com/Kin1009)'s fork of [Casio Unlocked](https://git
 
 - **Model 875 on OS 02.20: 15 MB of storage**, as on a model 876.
 - **eActivity** in Games and apps, copied with its part file.
-- **Science** in Games and apps: Vietnam's school science and maths, grades 9 to 12, in Vietnamese.
 - **A macOS version** of the installer.
 - **Erase and restore** (Mac) for a model 875 that says File System ERROR.
 - **CG100+ builds without giac** can be packed, and CG100+'s part files may have hidden names (starting with ".").

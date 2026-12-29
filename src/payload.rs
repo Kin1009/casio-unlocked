@@ -32,7 +32,6 @@ const FILES: &[(&str, &[u8])] = &[
     zst!("DCGE.g3a"),
     zst!("ProtoMin.g3a"),
     zst!("EACT.g3a"),
-    zst!(".CGVNSCI.g3a"),
     (EACT_PART, include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/payload/", env!("CG_EACT_PART"), ".zst")).as_slice()),
     zst!("os-2.20-stock-876.bin.patch"),
     zst!("os-2.00-stock-875.bin.patch"),
@@ -436,15 +435,6 @@ pub const APPS: &[App] = &[
         credit: "eActivity: Kin1009, built on CG100+ by Casio Unlocked.",
         page: "",
         files: &[EACT_PART, "EACT.g3a"],
-        beta: true,
-    },
-    App {
-        key: "science",
-        label: "Science",
-        desc: "Vietnam's school science and maths, grades 9 to 12, in Vietnamese. Works without CG100+.",
-        credit: "Science: Kin1009, built on CG100+ by Casio Unlocked.",
-        page: "",
-        files: &[".CGVNSCI.g3a"],
         beta: true,
     },
 ];

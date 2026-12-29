@@ -1276,8 +1276,7 @@ fn apps_checks(check: &mut dyn FnMut(&str, bool, String)) {
         }
     }
     check("apps: CG100+ isn't in the list (it has its own section), nothing is picked", APPS.iter().all(|a| !a.files.contains(&"CGOS.g3a")) && apps::no_picks().len() == APPS.len() && apps::no_picks().iter().all(|p| !p), String::new());
-    let science = APPS.iter().find(|a| a.key == "science");
-    check("apps: Science is an app of its own, one file", science.is_some_and(|a| a.files == [".CGVNSCI.g3a"]), String::new());
+    check("apps: Science isn't one of them any more (CG100+ has its pages)", APPS.iter().all(|a| a.key != "science"), String::new());
     let strip = image::load_from_memory(include_bytes!("../assets/apps.png")).unwrap();
     check("apps: an icon for every app", strip.height() as usize == 40 * APPS.len(), format!("{} apps, {} dots", APPS.len(), strip.height()));
     let m876 = payload::get("menu-876.bin").unwrap();
@@ -1351,20 +1350,6 @@ fn apps_checks(check: &mut dyn FnMut(&str, bool, String)) {
     let need = apps::look(&drive, 0).need(&both);
     let r = apps::install(&drive, 12288, &both, &mut |_, _| {});
     check("apps: a full calculator: eActivity's old part makes room for the new one, or nothing changes", stays && need == 12288 && r.is_ok() && !drive.join(was).exists() && apps::look(&drive, 0).installed(ea), format!("{stays} {need} {r:?}"));
-    // Science had the name Science.g3a at first: both would show in the menu. Somebody else's Science.g3a stays.
-    let sci = apps::plan(None, &APPS.iter().map(|a| a.key == "science").collect::<Vec<_>>());
-    let ours = payload::get(".CGVNSCI.g3a").unwrap();
-    let mut theirs = ours.clone();
-    theirs[0x40..0x47].copy_from_slice(b"Physics");
-    let got: Vec<_> = [&ours, &theirs]
-        .map(|old| {
-            fs::write(drive.join("Science.g3a"), old).unwrap();
-            let _ = fs::remove_file(drive.join(".CGVNSCI.g3a"));
-            let r = apps::install(&drive, 20_000_000, &sci, &mut |_, _| {});
-            (r.is_ok() && fs::read(drive.join(".CGVNSCI.g3a")).ok().as_ref() == Some(&ours), drive.join("Science.g3a").exists())
-        })
-        .to_vec();
-    check("apps: Science takes its old Science.g3a away, and nobody else's", got == [(true, false), (true, true)], format!("{got:?}"));
     check("apps: eActivity goes on with its part, the part first", both == [(now, now), ("EACT.g3a", "EACT.g3a")] && mended, format!("{both:?}"));
 
     // Add apps on a nearly full drive: refused before anything is written.
@@ -1726,6 +1711,33 @@ fn cgplus_checks(check: &mut dyn FnMut(&str, bool, String)) {
                 let cut = run(&root, 9_000_000, &l5, every.clone(), stop).0.is_err() == (stop == 1);
                 let r = run(&root, 9_000_000, &l5, every.clone(), usize::MAX);
                 check(&format!("cg100+: a dotted part the new list hasn't got goes{what}, files nobody put there stay"), first && cut && r.0.is_ok() && !root.join(".CGCCC.CGP").exists() && holds(&root, &b5, &[0, 1, 2, 3]) && kept(&root) && show(&root, true, &l5) == Home::Current("2.4.0".into()), format!("{first} {cut} {r:?}"));
+            }
+
+            // The Vietnamese pages were an add-in of their own for a while: a CG100+ that has them takes our add-in away.
+            {
+                let addin = |name: &[u8], ours: bool| -> Vec<u8> {
+                    let mut d = core("0000ffff", 40_000);
+                    d[0x40..0x50].fill(0);
+                    d[0x40..0x40 + name.len()].copy_from_slice(name);
+                    if ours {
+                        d[0x7100..0x7108].copy_from_slice(b"CGBUILD:");
+                    }
+                    d
+                };
+                let mut b6 = dot(build("0000abcd", 18_000));
+                b6[3].0 = ".CGVN.CGP";
+                for (_, d) in &b6 {
+                    fs::write(cache.join(payload::sha256_hex(d)), d).unwrap();
+                }
+                let l6 = parse_list(&text("2.5.0", "0000abcd", &b6, "")).expect("list 6");
+                let (ours, other, physics) = (addin(b"Science", true), addin(b"Science", false), addin(b"Physics", true));
+                let left = |l: &List, a: &[u8], b: &[u8]| {
+                    let root = drive("sci-app", &[mine, &[("Science.g3a", a), (".CGVNSCI.g3a", b)]].concat());
+                    let ok = run(&root, 9_000_000, l, every.clone(), usize::MAX).0.is_ok() && safe(&root) && matches!(show(&root, true, l), Home::Current(_));
+                    (ok, root.join("Science.g3a").exists(), root.join(".CGVNSCI.g3a").exists())
+                };
+                let got = [left(&l6, &ours, &ours), left(&l6, &other, &physics), left(&l3, &ours, &ours)];
+                check("cg100+: our Science add-in goes when CG100+ brings its pages; another add-in of that name stays, and a CG100+ without them leaves it", got == [(true, false, false), (true, true, true), (true, true, true)], format!("{got:?}"));
             }
 
             // The old copies are there until the new ones were read back.
