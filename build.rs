@@ -1,4 +1,4 @@
-/// The CG100+ files in payload/ (CGOS*.g3a and the CG*.CGP parts, but for eActivity's CGEACT.CGP), as a table for
+/// The CG100+ files in payload/ (CGOS*.g3a and the [.]CG*.CGP parts, but for eActivity's [.]CGEACT.CGP), as a table for
 /// src/payload.rs: which there are follows from packaging/cgplus/built-in.json (tools/pack-payload.sh), so a new part needs no change in the source.
 fn cgplus_files() {
     let root = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -6,7 +6,7 @@ fn cgplus_files() {
         .expect("payload/ is missing: tools/pack-payload.sh or tools/stub-payload.py")
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok()?.strip_suffix(".zst").map(str::to_string))
-        .filter(|n| (n.starts_with("CGOS") && n.ends_with(".g3a")) || (n.starts_with("CG") && n.ends_with(".CGP") && n != "CGEACT.CGP"))
+        .filter(|n| (n.starts_with("CGOS") && n.ends_with(".g3a")) || (part(n).starts_with("CG") && n.ends_with(".CGP") && part(n) != "CGEACT.CGP"))
         .collect();
     names.sort();
     let rows: String = names
@@ -17,8 +17,15 @@ fn cgplus_files() {
     std::fs::write(out, format!("&[\n{rows}]")).expect("writing cgplus_files.rs");
 }
 
+/// A part file's name without the dot that hides it on the calculator.
+fn part(n: &str) -> &str {
+    n.strip_prefix('.').unwrap_or(n)
+}
+
 fn main() {
     cgplus_files();
+    let dotted = std::path::Path::new("payload/.CGEACT.CGP.zst").exists();
+    println!("cargo:rustc-env=CG_EACT_PART={}CGEACT.CGP", if dotted { "." } else { "" });
     // tools/stub-payload.py: made-up files. A build with them is for tests and never opens a calculator (payload::STANDIN).
     println!("cargo:rustc-check-cfg=cfg(standin)");
     if std::path::Path::new("payload/STANDIN").exists() {

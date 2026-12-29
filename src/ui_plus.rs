@@ -672,7 +672,7 @@ impl Installer {
             .rows()
             .into_iter()
             .enumerate()
-            .filter(|(i, r)| was.on[*i] && !t.on[*i] && r.parts.iter().any(|p| self.list.files_of(*p, big).iter().any(|f| gone.contains(&f.name))))
+            .filter(|(i, r)| was.on[*i] && !t.on[*i] && r.parts.iter().any(|p| self.list.files_of(*p, big).iter().any(|f| gone.contains(&f.name) || cgplus::other_name(&f.name).is_some_and(|o| gone.contains(&o)))))
             .map(|(_, r)| r.title)
             .collect();
         (on.core.is_some() && !off.is_empty()).then(|| format!("{} will be taken off the calculator. Your settings and files stay.", and(&off.iter().map(String::as_str).collect::<Vec<_>>())))

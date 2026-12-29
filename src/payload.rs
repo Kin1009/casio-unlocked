@@ -9,6 +9,9 @@ macro_rules! zst {
     };
 }
 
+/// eActivity's part file: .CGEACT.CGP, or CGEACT.CGP in a build from before 29 Dec 2026. build.rs sees which is in payload/.
+pub const EACT_PART: &str = env!("CG_EACT_PART");
+
 const FILES: &[(&str, &[u8])] = &[
     zst!("flasher-bfd.bin"),
     zst!("os-pair.bin"),
@@ -29,7 +32,7 @@ const FILES: &[(&str, &[u8])] = &[
     zst!("DCGE.g3a"),
     zst!("ProtoMin.g3a"),
     zst!("EACT.g3a"),
-    zst!("CGEACT.CGP"),
+    (EACT_PART, include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/payload/", env!("CG_EACT_PART"), ".zst")).as_slice()),
     zst!("os-2.20-stock-876.bin.patch"),
     zst!("os-2.00-stock-875.bin.patch"),
     zst!("os-2.20-cu-875.bin.patch"),
@@ -431,7 +434,7 @@ pub const APPS: &[App] = &[
         desc: "Pages with text, sums, pictures and live graphs. Uses CG100+'s settings.",
         credit: "eActivity: Kin1009, built on CG100+ by Casio Unlocked.",
         page: "",
-        files: &["CGEACT.CGP", "EACT.g3a"],
+        files: &[EACT_PART, "EACT.g3a"],
         beta: true,
     },
 ];

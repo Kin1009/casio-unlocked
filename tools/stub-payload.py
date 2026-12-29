@@ -22,6 +22,7 @@ APPS = {"CGDoom.g3a": 276376, "DOOM1.WAD": 258117, "BadApple.g3a": 69724, "BADAP
         "DCGE.g3a": 100408, "ProtoMin.g3a": 107060}
 PARTS = {"CGOS.g3a": 2012064, "CGPYTHON.CGP": 209000, "CGMATHS.CGP": 899468, "CGFURTH.CGP": 471656, "CGGIAC.CGP": 3134688, "CGGCSE.CGP": 229412}
 EACT = {"EACT.g3a": 1805864, "CGEACT.CGP": 2474836}      # eActivity: an add-in and a part of its own
+bare = lambda name: name.removeprefix(".")              # the parts are .CG*.CGP; before 29 Dec 2026 there was no dot
 LOADER, FLASHER = 13856, 0x1077F
 
 
@@ -132,7 +133,7 @@ def cgplus():
     for p in json.load(open(ROOT + "/packaging/cgplus/built-in.json", encoding="utf-8"))["parts"]:
         for f in p["files"]:
             n = f["name"]
-            size = PARTS.get(n, 620000 if n.startswith("CGLANG") else 90000)
+            size = PARTS.get(bare(n), 620000 if bare(n).startswith("CGLANG") else 90000)
             out[f["from"]] = addin(n, size, b"CGSET:" + f["build"].encode()) if n.endswith(".g3a") else part(n, size, f["build"])
     return out
 
@@ -140,6 +141,12 @@ def cgplus():
 def old():
     """What a calculator from before 2.0.0 has: its loader, and the two kinds of CG100+ 1.0.2."""
     return {"mpm.bin": plain("old mpm.bin", 8512), "CGOS.g3a": addin("old CGOS.g3a", 1500000), "CGOS-giac.g3a": addin("old giac", 4700000)}
+
+
+def eact():
+    """The name of eActivity's part: with a dot when CG100+'s have one."""
+    rows = json.load(open(ROOT + "/packaging/cgplus/built-in.json", encoding="utf-8"))["parts"]
+    return ("." if any(f["name"].startswith(".") for p in rows for f in p["files"]) else "") + "CGEACT.CGP"
 
 
 def payload():
@@ -161,7 +168,7 @@ def payload():
     files = {"flasher-bfd.bin": plain("flasher", FLASHER), "os-pair.bin": cu876 + cu875,
              "menu-876.bin": plain("mpm.bin", LOADER), "menu-875.bin": plain("mpm.bin", LOADER),
              **{n: addin(n, s) if n.endswith(".g3a") else plain(n, s) for n, s in APPS.items()},
-             "EACT.g3a": addin("EACT.g3a", EACT["EACT.g3a"], b"CGSET:0eac7000"), "CGEACT.CGP": part("CGEACT.CGP", EACT["CGEACT.CGP"], "0eac7000"),
+             "EACT.g3a": addin("EACT.g3a", EACT["EACT.g3a"], b"CGSET:0eac7000"), eact(): part("CGEACT.CGP", EACT["CGEACT.CGP"], "0eac7000"),
              "os-2.20-stock-876.bin.patch": patch(cu876, stock876), "os-2.00-stock-875.bin.patch": patch(cu875, stock875),
              "os-2.20-cu-875.bin.patch": patch(cu876, as875(cu876)), "os-2.20-cu-876-storage.bin.patch": patch(cu876, big), **cgplus()}
     whole = {"os-2.20-cu-876.bin": cu876, "os-2.00-cu-875.bin": cu875, "os-2.20-stock-876.bin": stock876, "os-2.00-stock-875.bin": stock875,
@@ -190,20 +197,20 @@ def build(to):
             f.write(d)
     rows = json.load(open(ROOT + "/packaging/cgplus/built-in.json", encoding="utf-8"))
     core, parts = rows["parts"][0], rows["parts"][1:]
-    name = lambda i: i.upper() + ".CGP"
+    ids = {p["id"]: p["files"][0]["name"] for p in rows["parts"]}
     file = lambda n: {"file": n, "size": len(made[n]), "sha256": sha(made[n])}
     mark = core["files"][0]["build"]
     out = []
     for p in parts:
         f = p["files"][0]
-        q = {**file(f["name"]), "title": p["title"], "about": p["about"], "required": p["needed"], "default": p["on"], "needs": [name(n) for n in p.get("needs", [])]}
+        q = {**file(f["name"]), "title": p["title"], "about": p["about"], "required": p["needed"], "default": p["on"], "needs": [ids[n] for n in p.get("needs", [])]}
         if f["build"] != mark:
             q["mark"] = f["build"]
         if f.get("storage"):
             q["storage"] = "15 MB"
-        if f["name"].startswith("CGLANG"):
-            q.update(language=f["name"][6:8].lower(), title=p["title"].removeprefix("CG100+ in "))
-        if p.get("subject") and f["name"] != "CGGIAC.CGP":
+        if bare(f["name"]).startswith("CGLANG"):
+            q.update(language=bare(f["name"])[6:8].lower(), title=p["title"].removeprefix("CG100+ in "))
+        if p.get("subject") and bare(f["name"]) != "CGGIAC.CGP":
             q.update({k: p[k] for k in ("subject", "level", "boards")})
         out.append(q)
     with open(to + "/parts.json", "w") as f:

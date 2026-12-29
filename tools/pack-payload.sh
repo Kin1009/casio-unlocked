@@ -6,7 +6,7 @@
 #                                    one file only. Same bytes as a full run.
 #   tools/pack-payload.sh cgplus BUILD DATE NEWS...
 #                                    CG100+ in parts: BUILD is a cg100-addins build folder (parts.json, CGOS.g3a, the
-#                                    CG*.CGP). Replaces every CG100+ file in payload/ and writes built-in.json; the
+#                                    CG*.CGP or .CG*.CGP). Replaces every CG100+ file in payload/ and writes built-in.json; the
 #                                    files are kept in ref/apps/ for full runs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -21,14 +21,18 @@ cgos_info() {
     read -r h d _ < "$R/apps/BUILD" || true
     echo "${h:-unknown} ${d:-$(date -u -r "$R/apps/CGOS.g3a" +%Y-%m-%d)}" > payload/CGOS.info
 }
+# CG100+'s files in payload/, with or without the dot in front of a part's name. ([.]CGEACT.CGP is eActivity's.)
+drop_cgplus() {
+    find payload \( -name 'CGOS*.g3a.zst' -o -name 'CG*.CGP.zst' -o -name '.CG*.CGP.zst' \) ! -name CGEACT.CGP.zst ! -name .CGEACT.CGP.zst -delete
+}
 if [ "${1:-}" = cgplus ]; then
     B=${2:?a build folder}; shift 2
     tools/cgplus-list.py embed "$B" "$@"    # checks every file against parts.json
     mkdir -p "$R/apps"
-    find payload -name 'CGOS*.g3a.zst' -delete -o -name 'CG*.CGP.zst' ! -name CGEACT.CGP.zst -delete   # (CGEACT.CGP: eActivity's)
+    drop_cgplus
     for t in SHA256SUMS SIZES; do      # (no sed -i or stat: they differ on a Mac)
-        grep -vE '  (CGOS.*\.g3a|CG.*\.CGP)$' "payload/$t" > "payload/$t.new" || true
-        grep '  CGEACT\.CGP$' "payload/$t" >> "payload/$t.new" || true
+        grep -vE '  (CGOS.*\.g3a|\.?CG.*\.CGP)$' "payload/$t" > "payload/$t.new" || true
+        grep -E '  \.?CGEACT\.CGP$' "payload/$t" >> "payload/$t.new" || true
         mv "payload/$t.new" "payload/$t"
     done
     for f in $(tools/cgplus-list.py from); do
@@ -74,7 +78,7 @@ pack cu/mpm.bin                        menu-876.bin
 pack cu/mpm.bin                        menu-875.bin
 # CG100+: the files packaging/cgplus/built-in.json names. In 1.0.x that is CGOS.g3a and CGOS-giac.g3a (cg100-addins
 # tools/build-giac.sh: ~4.7 MB, runs from flash, so it only goes on a 15 MB storage, as CGOS.g3a).
-rm -f payload/CGOS*.g3a.zst payload/CG*.CGP.zst
+drop_cgplus
 for f in $(tools/cgplus-list.py from); do pack "apps/$f" "$f"; done
 pack apps/CGDoom.g3a                   CGDoom.g3a
 pack apps/DOOM1.WAD                    DOOM1.WAD
@@ -92,9 +96,12 @@ pack apps/pips/Pips.g3a                Pips.g3a
 for f in Duet.g3a Maverick.g3a MOMENTO.g3a DCGE.g3a; do pack apps/beta/$f $f; done
 pack apps/beta/ProtoMine.g3a ProtoMin.g3a  # 8.3 name on the drive
 # eActivity (cg100-plus, ./build.sh eactivity): the add-in and its part, of one build and of the same source as CG100+.
-for f in EACT.g3a CGEACT.CGP; do pack apps/eactivity/$f $f; done
-[ "$(grep -ao 'CGSET:[0-9a-f]\{8\}' "$R/apps/eactivity/EACT.g3a")" = "CGSET:$(head -c 24 "$R/apps/eactivity/CGEACT.CGP" | tail -c 8)" ] \
-    || { echo "EACT.g3a and CGEACT.CGP aren't of one build" >&2; exit 1; }
+# The part is .CGEACT.CGP, or CGEACT.CGP in a build from before 29 Dec 2026; build.rs takes the one that is there.
+E=.CGEACT.CGP; [ -f "$R/apps/eactivity/$E" ] || E=CGEACT.CGP
+rm -f payload/CGEACT.CGP.zst payload/.CGEACT.CGP.zst
+for f in EACT.g3a $E; do pack apps/eactivity/$f $f; done
+[ "$(grep -ao 'CGSET:[0-9a-f]\{8\}' "$R/apps/eactivity/EACT.g3a")" = "CGSET:$(head -c 24 "$R/apps/eactivity/$E" | tail -c 8)" ] \
+    || { echo "EACT.g3a and $E aren't of one build" >&2; exit 1; }
 # Stock OS for Restore: CASIO's image with the model ID set, stored as the bytes that undo our hook.
 # tools/prove-stock.sh shows both stock files equal what CASIO's own updaters write.
 patch() { # jailbreak-image stock-image name
@@ -116,7 +123,8 @@ for f in cu/os-2.20-cu-876.bin:os-2.20-cu-875.bin os-0212/os-2.20-stock-876.bin:
     { head -c $((0xB5FE80)) "$R/${f%%:*}"; printf '875\x00\x00U'; tail -c +$((0xB5FE87)) "$R/${f%%:*}"; } \
         | sha256sum | sed "s|  .*|  ${f#*:}|" > "payload/${f#*:}.sum"
 done
-(cd payload && { sha256sum *.raw | sed 's/\.raw$//'; cat *.sum; } > SHA256SUMS \
+# (dotglob: *.raw has to match .CGMATHS.CGP.raw too.)
+(cd payload && shopt -s dotglob && { sha256sum *.raw | sed 's/\.raw$//'; cat *.sum; } > SHA256SUMS \
     && { for f in *.raw; do echo "$(stat -c %s "$f")  ${f%.raw}"; done; cat *.size; } > SIZES && rm -f *.raw *.sum *.size)
 cgos_info
 tools/cgplus-list.py built-in

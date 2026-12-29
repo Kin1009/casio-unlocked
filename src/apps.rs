@@ -163,6 +163,13 @@ pub fn install_all(root: &Path, free: u64, list: &[(&str, &str)], mine: &[crate:
         return Err(Fail::NoSpace { need: need + mine_need, free });
     }
     storage::copy_all(root, &files, progress).map_err(|e| Fail::Io(e.to_string()))?;
+    // eActivity's part under its other name (with or without a dot) is an old copy, now that the new one was read back.
+    for old in list.iter().filter(|f| cgplus::eact_part(f.1)).filter_map(|f| cgplus::other_name(f.1)) {
+        match fs::remove_file(root.join(&old)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(Fail::Io(format!("{old}: {e}"))),
+            _ => {}
+        }
+    }
     if mine.is_empty() {
         return Ok(0);
     }

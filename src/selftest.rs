@@ -1317,7 +1317,7 @@ fn apps_checks(check: &mut dyn FnMut(&str, bool, String)) {
     let ea = APPS.iter().position(|a| a.key == "eactivity").unwrap();
     let pick: Vec<bool> = (0..APPS.len()).map(|i| i == ea).collect();
     let both = apps::plan(None, &pick);
-    let mended = ["EACT.g3a", "CGEACT.CGP"].iter().all(|n| {
+    let mended = ["EACT.g3a", both[0].1].iter().all(|n| {
         fs::write(drive.join(n), b"another build's").unwrap();
         let bad = !apps::look(&drive, 0).installed(ea);
         let r = apps::install(&drive, 20_000_000, &both, &mut |_, _| {});
@@ -1326,7 +1326,19 @@ fn apps_checks(check: &mut dyn FnMut(&str, bool, String)) {
         let gone = !apps::look(&drive, 0).installed(ea);
         bad && one && gone && apps::install(&drive, 20_000_000, &both, &mut |_, _| {}).is_ok() && apps::look(&drive, 0).installed(ea)
     });
-    check("apps: eActivity goes on with its part, the part first", both == [("CGEACT.CGP", "CGEACT.CGP"), ("EACT.g3a", "EACT.g3a")] && mended, format!("{both:?}"));
+    // Its part is CGEACT.CGP or .CGEACT.CGP, as the add-in in payload/ wants it: the other name is an old copy.
+    let (now, was) = if both[0].1 == "CGEACT.CGP" { ("CGEACT.CGP", ".CGEACT.CGP") } else { (".CGEACT.CGP", "CGEACT.CGP") };
+    let near = [".CGMINE.CGP", "CGEACT.CGX", "CGMATHS.CGP"];
+    for n in near.iter().chain([&was]) {
+        fs::write(drive.join(n), b"an old copy").unwrap();
+    }
+    fs::remove_file(drive.join(now)).unwrap();
+    let full = apps::install(&drive, 10, &both, &mut |_, _| {});
+    let kept = matches!(full, Err(apps::Fail::NoSpace { .. })) && drive.join(was).exists();
+    let other = apps::install(&drive, 20_000_000, &apps::plan(Some("menu-876.bin"), &apps::no_picks()), &mut |_, _| {}).is_ok() && drive.join(was).exists();
+    let r = apps::install(&drive, 20_000_000, &both, &mut |_, _| {});
+    check("apps: eActivity's part under its other name goes once the new one is there, nothing else does", kept && other && r.is_ok() && !drive.join(was).exists() && drive.join(now).exists() && near.iter().all(|n| drive.join(n).exists()), format!("{kept} {other} {r:?}"));
+    check("apps: eActivity goes on with its part, the part first", both == [(now, now), ("EACT.g3a", "EACT.g3a")] && mended, format!("{both:?}"));
 
     // Add apps on a nearly full drive: refused before anything is written.
     let drive = base.join("small");
@@ -1478,6 +1490,9 @@ fn cgplus_checks(check: &mut dyn FnMut(&str, bool, String)) {
     check("cg100+: a list for a later app says so", sw("\"format\":1", "\"format\":2") == Err(Bad::NeedsNewerApp), String::new());
     let theirs = ["CG100P.CFG", "cg100p.var", "CG100P.LOG", "mpm.bin", "MPM.BIN", "CGSUBJ.TXT", "My files/a.txt", "CUDB/A.TXT", "CGPLUS.INF", "a/b/c.txt", "", ".", "..", "toolongname.g3a", "CGNEW00.TMP"];
     let took: Vec<_> = theirs.iter().filter(|n| legal(n)).collect();
+    let dots = [".CG100P.CFG", ".CGNEW01.TMP", ".CGNEW01.CGP", ".CGP", "..CGAAA.CGP", ".CGAAA.g3a", ".Trashes", ".MINE.CGP", ".CGTOOLONG.CGP", "My/.CGAAA.CGP", ".CGAAA.CGP/x"];
+    let took_dots: Vec<_> = dots.iter().filter(|n| legal(n)).collect();
+    check("cg100+: a dot in front is fine for CG100+'s part files and for nothing else", took_dots.is_empty() && legal(".CGPYTHON.CGP") && legal(".CGLANGVI.CGP"), format!("{took_dots:?}"));
     check("cg100+: names that may never be written or removed", took.is_empty() && legal("CGPYTHON.CGP") && legal("CGOS.g3a"), format!("{took:?}"));
 
     // --- which list wins
@@ -1638,6 +1653,91 @@ fn cgplus_checks(check: &mut dyn FnMut(&str, bool, String)) {
             ok.push(run(&root, 9_000_000, l, t, usize::MAX).0.is_ok() && there(&root));
         }
         check("cg100+: an update, a choice or a repair never removes eActivity's CGEACT.CGP; CG100+'s own old part goes", ok.iter().all(|o| *o) && !root.join("CGOLD.CGP").exists() && holds(&root, &b2, &[0, 1]), format!("{ok:?}"));
+    }
+    // Part files with a dot in front (CG100+ hides them that way), over the same parts without one, and back.
+    {
+        let dot = |b: Files| -> Files { b.into_iter().map(|(n, d)| (if n.ends_with(".CGP") { &*Box::leak(format!(".{n}").into_boxed_str()) } else { n }, d)).collect() };
+        let (b3, b4) = (dot(build("0000cccc", 9000)), build("0000dddd", 12_000));
+        for (_, d) in b3.iter().chain(&b4) {
+            fs::write(cache.join(payload::sha256_hex(d)), d).unwrap();
+        }
+        let l3 = parse_list(&text("2.2.0", "0000cccc", &b3, ""));
+        check("cg100+: a list whose part files start with a dot is read", l3.is_ok(), format!("{:?}", l3.as_ref().err()));
+        if let (Ok(l3), Ok(l4)) = (l3, parse_list(&text("2.3.0", "0000dddd", &b4, ""))) {
+            let gone = |root: &Path, b: &Files| (1..4).all(|i| !root.join(b[i].0).exists());
+            let on = |root: &Path| run(root, 9_000_000, &l1, None, usize::MAX).0.expect("2.0.0 goes on");
+            // Another part of eActivity's, and dotted files nobody knows: never touched, and no reason for a repair.
+            let (eact, odd) = (b2[3].1.clone(), b2[2].1.clone());
+            let strangers: [(&str, &[u8]); 4] = [("CGEACT.CGP", &eact), (".CGEACT.CGP", &eact), (".CGMINE.CGP", &odd), (".CGMINE.TXT", b"mine")];
+            let kept = |root: &Path| strangers.iter().all(|(n, d)| fs::read(root.join(n)).ok().as_deref() == Some(*d));
+            let root = drive("dots", &[mine, &strangers].concat());
+            on(&root);
+            let r = run(&root, 9_000_000, &l3, None, usize::MAX);
+            check("cg100+: parts under dotted names replace the ones without", r.0.is_ok() && holds(&root, &b3, &[0, 1, 2]) && gone(&root, &b1) && show(&root, true, &l3) == Home::Current("2.2.0".into()) && safe(&root), format!("{r:?} {:?}", show(&root, true, &l3)));
+            check("cg100+: eActivity's part under either name and unknown dotted files stay", kept(&root), String::new());
+            let r = run(&root, 9_000_000, &l4, None, usize::MAX);
+            check("cg100+: a later list without the dots works too: the dotted parts go", r.0.is_ok() && holds(&root, &b4, &[0, 1, 2]) && gone(&root, &b3) && kept(&root) && show(&root, true, &l4) == Home::Current("2.3.0".into()), format!("{r:?}"));
+
+            // Put on by hand (no record): the parts on the drive are the choice, under either name.
+            let hand: Vec<(&str, &[u8])> = [0usize, 1, 3, 4].iter().map(|i| (b1[*i].0, b1[*i].1.as_slice())).collect();
+            let k = look(&drive("dots-hand", &hand), true);
+            check("cg100+: a part there without the dot counts as chosen for a dotted list", id(&l3, &picks(&l3, &k.plus, true, 9_000_000)) == id(&l1, &picks(&l1, &k.plus, true, 9_000_000)) && new_rows(&l3, &k.plus, true) == new_rows(&l1, &k.plus, true), id(&l3, &picks(&l3, &k.plus, true, 9_000_000)));
+
+            // A dotted part no list has any more: gone when the record says this app put it there, else left alone.
+            // The names come from the list and the record only, so a new part needs no change here.
+            let mut b5 = dot(build("0000eeee", 15_000));
+            b5[3].0 = ".CGDDD.CGP";
+            for (_, d) in &b5 {
+                fs::write(cache.join(payload::sha256_hex(d)), d).unwrap();
+            }
+            let l5 = parse_list(&text("2.4.0", "0000eeee", &b5, "")).expect("list 5");
+            let every = Some(ticks(&[true, true]));
+            for (what, stop) in [("", usize::MAX), (", also after a cut-off update", 1)] {
+                let root = drive("dots-gone", &[mine, &strangers].concat());
+                let _ = fs::remove_file(root.join("CGPLUS.INF"));
+                let first = run(&root, 9_000_000, &l3, every.clone(), usize::MAX).0.is_ok() && root.join(".CGCCC.CGP").exists();
+                let cut = run(&root, 9_000_000, &l5, every.clone(), stop).0.is_err() == (stop == 1);
+                let r = run(&root, 9_000_000, &l5, every.clone(), usize::MAX);
+                check(&format!("cg100+: a dotted part the new list hasn't got goes{what}, files nobody put there stay"), first && cut && r.0.is_ok() && !root.join(".CGCCC.CGP").exists() && holds(&root, &b5, &[0, 1, 2, 3]) && kept(&root) && show(&root, true, &l5) == Home::Current("2.4.0".into()), format!("{first} {cut} {r:?}"));
+            }
+
+            // The old copies are there until the new ones were read back.
+            let root = drive("dots-bad", mine);
+            on(&root);
+            let k = look(&root, true).plus;
+            let p = plan(&l3, &picks(&l3, &k, true, 9_000_000), &k, true, false);
+            let r = put(&root, 9_000_000, &p, &gather(&cache, &p).unwrap(), &mut || Ok(()), &mut |_, _| {});
+            let whole = (1..3).all(|i| fs::read(root.join(b1[i].0)).ok().as_ref() == Some(&b1[i].1));
+            fs::write(root.join(b3[1].0), b"went wrong").unwrap();
+            let f = finish(&root, &p, &mut |_, _| {});
+            let still = (1..3).all(|i| fs::read(root.join(b1[i].0)).ok().as_ref() == Some(&b1[i].1));
+            let h = show(&root, true, &l3);
+            let r2 = run(&root, 9_000_000, &l3, None, usize::MAX);
+            check("cg100+: with room, the parts without the dot go only after every new file was read back", r.is_ok() && whole && f.is_err() && still && h == Home::Mend { cut: true } && r2.0.is_ok() && gone(&root, &b1) && holds(&root, &b3, &[0, 1, 2]), format!("{whole} {f:?} {still} {h:?} {r2:?}"));
+
+            for (what, free) in [("room for both", 9_000_000u64), ("only just enough", 40_000)] {
+                let (mut at, mut bad) = (0, vec![]);
+                loop {
+                    let _ = fs::remove_dir_all(base.join("dots-pull"));
+                    let root = drive("dots-pull", mine);
+                    on(&root);
+                    if run(&root, free, &l3, None, at).0.is_ok() {
+                        break;
+                    }
+                    let core = fs::read(root.join("CGOS.g3a")).unwrap_or_default();
+                    let parts = |b: &Files| (1..3).all(|i| fs::read(root.join(b[i].0)).ok().as_ref() == Some(&b[i].1));
+                    let starts = (core == b1[0].1 && parts(&b1)) || (core == b3[0].1 && parts(&b3));
+                    let h = show(&root, true, &l3);
+                    let fine = h == Home::Mend { cut: true } || (at == 0 && h == Home::Update(Some("2.0.0".into())));
+                    let r = run(&root, 9_000_000, &l3, None, usize::MAX);
+                    if !fine || !safe(&root) || (free > 700_000 && !starts) || r.0.is_err() || tmp(&root) || !holds(&root, &b3, &[0, 1, 2]) || !gone(&root, &b1) {
+                        bad.push(format!("step {at}: {h:?}, whole {starts}, {r:?}"));
+                    }
+                    at += 1;
+                }
+                check(&format!("cg100+: to dotted names, cable out at each step, {what}: one press repairs"), at > 5 && bad.is_empty(), format!("{at} places {bad:?}"));
+            }
+        }
     }
     check("cg100+: a loader this app doesn't know is left alone", fs::read(root.join("mpm.bin")).unwrap() == b1[4].1, String::new());
     let mut l2r = l2.clone();

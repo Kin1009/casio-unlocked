@@ -123,8 +123,23 @@ pub enum Bad {
     Damaged(&'static str),
 }
 
+/// A part file's name: CG*.CGP, or .CG*.CGP (the dot hides it on the calculator, since 29 Dec 2026; the lists from
+/// before have none). Gives it without the dot.
+fn part_name(name: &str) -> Option<&str> {
+    let n = name.strip_prefix('.').unwrap_or(name);
+    let up = n.to_ascii_uppercase();
+    (up.starts_with("CG") && up.ends_with(".CGP") && !n.contains('/')).then_some(n)
+}
+
+/// The same part file under its other name: with the dot for one without, and back.
+pub fn other_name(name: &str) -> Option<String> {
+    part_name(name).map(|n| if n.len() < name.len() { n.to_string() } else { format!(".{n}") })
+}
+
 /// A name this app may write on the drive: 8.3, one folder deep at most, and never the person's own files.
+/// A dot in front only for a part file.
 pub fn legal(name: &str) -> bool {
+    let name = part_name(name).unwrap_or(name);
     let part = |p: &str| {
         let (stem, ext) = p.split_once('.').unwrap_or((p, ""));
         let ok = |s: &str, n: usize| s.len() <= n && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-$~".contains(&b));
@@ -616,7 +631,7 @@ pub fn read_calc(root: &Path, core: Option<&[u8]>, loader: Option<&[u8]>) -> OnC
         let _ = fs::File::open(root.join(name)).and_then(|f| f.take(0x60).read_to_end(&mut h));
         h
     };
-    let cgp = files.iter().filter(|e| e.name.to_ascii_uppercase().ends_with(".CGP") && !e.name.eq_ignore_ascii_case(EACT_PART));
+    let cgp = files.iter().filter(|e| e.name.to_ascii_uppercase().ends_with(".CGP") && !eact_part(&e.name));
     OnCalc {
         set: core.and_then(core_set),
         parts: cgp.filter_map(|e| part_head(&head(&e.name), e.size).map(|(s, w)| (e.name.clone(), s, w))).collect(),
@@ -631,6 +646,10 @@ impl OnCalc {
     fn size(&self, name: &str) -> Option<u64> {
         self.files.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|f| f.1)
     }
+    /// It's there, under this name or its other one.
+    fn there(&self, name: &str) -> bool {
+        self.size(name).is_some() || other_name(name).is_some_and(|o| self.size(&o).is_some())
+    }
     fn has(&self, f: &PFile) -> bool {
         if f.name == LOADER {
             return self.loader.as_ref() == Some(&f.sha256);
@@ -641,9 +660,11 @@ impl OnCalc {
     }
     /// A part cut short, or of another build than the core: CG100+ won't run it.
     /// (A part with a mark of its own instead of a set id fits every core: giac.)
-    fn odd_part(&self) -> bool {
+    /// Dotted files that aren't CG100+'s don't count: nothing here would take them away.
+    fn odd_part(&self, list: &List) -> bool {
+        let ours = ours(list, self);
         let set = |s: &str| s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit());
-        self.set.as_ref().is_some_and(|s| self.parts.iter().any(|p| !p.2 || (set(&p.1) && p.1 != *s)))
+        self.set.as_ref().is_some_and(|s| self.parts.iter().filter(|p| !p.0.starts_with('.') || ours.contains(&p.0)).any(|p| !p.2 || (set(&p.1) && p.1 != *s)))
     }
     /// Nobody has chosen anything for it yet: no CG100+, or one from before there were subjects.
     pub fn fresh(&self) -> bool {
@@ -662,7 +683,7 @@ impl OnCalc {
 pub fn picks(list: &List, on: &OnCalc, big: bool, room: u64) -> Ticks {
     let rows = list.rows();
     let rec = on.record.as_ref().filter(|r| r.chosen());
-    let there = |r: &Row| r.parts.iter().any(|i| list.files_of(*i, big).iter().any(|f| on.size(&f.name).is_some()));
+    let there = |r: &Row| r.parts.iter().any(|i| list.files_of(*i, big).iter().any(|f| on.there(&f.name)));
     let usual = rows.iter().position(|r| r.subject && r.always).or_else(|| rows.iter().position(|r| r.subject));
     let first = |r: &Row| (!r.boards.is_empty()).then_some(0);
     let mut t = Ticks { on: vec![false; rows.len()], board: rows.iter().map(first).collect() };
@@ -705,7 +726,7 @@ pub fn new_rows(list: &List, on: &OnCalc, big: bool) -> Vec<usize> {
     if on.fresh() {
         return vec![];
     }
-    let there = |r: &Row| r.parts.iter().any(|i| list.files_of(*i, big).iter().any(|f| on.size(&f.name).is_some()));
+    let there = |r: &Row| r.parts.iter().any(|i| list.files_of(*i, big).iter().any(|f| on.there(&f.name)));
     let rec = on.record.as_ref().filter(|r| r.chosen());
     let known = |r: &Row| match rec {
         None => there(r),
@@ -734,9 +755,12 @@ fn ours(list: &List, on: &OnCalc) -> Vec<String> {
     let mut v: Vec<String> = vec![];
     let rec = on.record.iter().flat_map(|r| r.files.iter().cloned());
     // A part file no list names any more (CGSCI.CGP of the test builds) is still CG100+'s.
+    // One with a dot only when the list or the record names it.
     let odd = on.parts.iter().map(|p| p.0.clone()).filter(|n| n.to_ascii_uppercase().starts_with("CG") && legal(n));
-    for n in list.parts.iter().flat_map(|p| p.files.iter().map(|f| f.name.clone())).chain(rec).chain(odd) {
-        if !n.eq_ignore_ascii_case(EACT_PART) && !v.iter().any(|x| x.eq_ignore_ascii_case(&n)) {
+    // Each under both its names: a list with dots takes the place of one without, and back.
+    let named = list.parts.iter().flat_map(|p| p.files.iter().map(|f| f.name.clone())).chain(rec);
+    for n in named.flat_map(|n| [other_name(&n), Some(n)]).flatten().chain(odd) {
+        if !eact_part(&n) && !v.iter().any(|x| x.eq_ignore_ascii_case(&n)) {
             v.push(n);
         }
     }
@@ -765,7 +789,9 @@ impl Plan {
 }
 
 /// eActivity's part file (payload::APPS): its name looks like one of CG100+'s, but CG100+ never mends it or takes it away.
-pub const EACT_PART: &str = "CGEACT.CGP";
+pub fn eact_part(name: &str) -> bool {
+    part_name(name).is_some_and(|n| n.eq_ignore_ascii_case("CGEACT.CGP"))
+}
 
 /// The loader goes on when there is none, or when the one there is an older one of ours. Any other is left alone.
 fn takes_loader(list: &List, on: &OnCalc) -> bool {
@@ -890,7 +916,7 @@ pub fn home(usb: &Usb, drive: bool, look: Option<&Look>, err: Option<&str>, list
         return Home::NeedsOs(o.why.clone());
     }
     let Some((_, whole)) = &on.core else { return Home::Add };
-    if !whole || on.odd_part() {
+    if !whole || on.odd_part(list) {
         return Home::Mend { cut: false };
     }
     if let Some(v) = has.as_ref().filter(|_| later) {
@@ -965,10 +991,13 @@ pub fn put(root: &Path, free: u64, plan: &Plan, data: &[Vec<u8>], step: &mut dyn
     let mut done = 0;
     progress(0, total);
     step().map_err(io)?;
-    write_record(root, &Record { writing: true, ..plan.record.clone() }).map_err(io)?;
+    // The files that go are named too until they are gone: after a cut-off copy the next one still knows them as ours.
+    let files = plan.record.files.iter().chain(&plan.remove).cloned().collect();
+    write_record(root, &Record { writing: true, files, ..plan.record.clone() }).map_err(io)?;
     free = free.saturating_sub(mark);
     let puts: u64 = todo.iter().map(|(_, f, _)| new(f)).sum();
-    // Files that go: last, so a cut-off copy leaves the old CG100+ all its parts, or first when their room is needed.
+    // Files that go: last ("finish", once the new ones were read back), so a cut-off copy leaves the old CG100+ all its
+    // parts, or first when their room is needed.
     let last = puts <= free;
     for p in left {
         step().map_err(io)?;
@@ -1041,17 +1070,11 @@ pub fn put(root: &Path, free: u64, plan: &Plan, data: &[Vec<u8>], step: &mut dyn
             free = (free + was).saturating_sub(new(f));
         }
     }
-    if last {
-        for n in &plan.remove {
-            step().map_err(io)?;
-            fs::remove_file(root.join(n)).map_err(io)?;
-        }
-    }
     storage::sync_dir(root);
     Ok(())
 }
 
-/// Reads every file back (the caller has mounted the drive again) and marks the record done.
+/// Reads every file back (the caller has mounted the drive again), takes the old ones off and marks the record done.
 /// `progress` goes on with put's count: bytes read back so far, of all of them.
 pub fn finish(root: &Path, plan: &Plan, progress: &mut dyn FnMut(u64, u64)) -> Result<(), String> {
     let (all, mut read) = (plan.want.iter().map(|f| f.size).sum::<u64>(), 0);
@@ -1062,6 +1085,12 @@ pub fn finish(root: &Path, plan: &Plan, progress: &mut dyn FnMut(u64, u64)) -> R
         }
         read += f.size;
         progress(read, all);
+    }
+    for n in &plan.remove {
+        match fs::remove_file(root.join(n)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(format!("{n}: {e}")),
+            _ => {}
+        }
     }
     write_record(root, &plan.record).map_err(|e| e.to_string())?;
     storage::sync_dir(root);
