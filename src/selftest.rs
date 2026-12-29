@@ -1740,6 +1740,25 @@ fn cgplus_checks(check: &mut dyn FnMut(&str, bool, String)) {
                 check("cg100+: our Science add-in goes when CG100+ brings its pages; another add-in of that name stays, and a CG100+ without them leaves it", got == [(true, false, false), (true, true, true), (true, true, true)], format!("{got:?}"));
             }
 
+            // Prob Sim had a part of its own for some days; the CG100+ with Casio's apps in a part has it in there. Nothing knows a
+            // copy somebody put on by hand.
+            {
+                let mut b7 = dot(build("0000abce", 18_000));
+                b7[1].0 = ".CGCASIO.CGP";
+                for (_, d) in &b7 {
+                    fs::write(cache.join(payload::sha256_hex(d)), d).unwrap();
+                }
+                let l7 = parse_list(&text("2.6.0", "0000abce", &b7, "")).expect("list 7");
+                let old = part("0000aaaa", 9_000, 3);
+                let left = |l: &List, prob: &[u8]| {
+                    let root = drive("prob", &[mine, &[(".CGPROB.CGP", prob)]].concat());
+                    let ok = run(&root, 9_000_000, l, every.clone(), usize::MAX).0.is_ok() && safe(&root) && matches!(show(&root, true, l), Home::Current(_));
+                    (ok, root.join(".CGPROB.CGP").exists())
+                };
+                let got = [left(&l7, &old), left(&l7, b"not a part"), left(&l3, &old)];
+                check("cg100+: the old Prob Sim part goes when Casio's apps are a part; no other file of that name, and not with a CG100+ from before", got == [(true, false), (true, true), (true, true)], format!("{got:?}"));
+            }
+
             // The old copies are there until the new ones were read back.
             let root = drive("dots-bad", mine);
             on(&root);

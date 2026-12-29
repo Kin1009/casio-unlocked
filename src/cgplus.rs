@@ -625,6 +625,10 @@ pub struct OnCalc {
 const SCIENCE: [&str; 2] = ["Science.g3a", ".CGVNSCI.g3a"];
 const VIET: &str = "CGVN.CGP";
 
+/// Prob Sim's own part, for some days. Now it is in CASIO, the part with Casio's apps.
+const PROB: &str = ".CGPROB.CGP";
+const CASIO: &str = "CGCASIO.CGP";
+
 /// Is it ours, and not another add-in called Science? Ours have a build id.
 fn our_science(d: &[u8]) -> bool {
     whole_addin(d) && d[0x40..0x48] == *b"Science\0" && d.windows(8).any(|w| w == b"CGBUILD:")
@@ -776,9 +780,13 @@ fn ours(list: &List, on: &OnCalc) -> Vec<String> {
             v.push(n);
         }
     }
-    // A list with the Vietnamese pages takes the place of the add-in that had them.
-    if list.parts.iter().flat_map(|p| &p.files).any(|f| part_name(&f.name) == Some(VIET)) {
+    // A list with the Vietnamese pages takes the place of the add-in that had them, one with Casio's apps that of Prob Sim's part.
+    let has = |part: &str| list.parts.iter().flat_map(|p| &p.files).any(|f| part_name(&f.name) == Some(part));
+    if has(VIET) {
         v.extend(on.science.iter().cloned());
+    }
+    if has(CASIO) && !v.iter().any(|n| n == PROB) && on.parts.iter().any(|p| p.0 == PROB && !p.1.is_empty()) {
+        v.push(PROB.into());
     }
     v
 }

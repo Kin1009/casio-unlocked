@@ -32,7 +32,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
 
 # Small parts of CG100+ itself, nobody's choice: always sent, no tick on "What do you study?".
-ALWAYS = ("CGFONT.CGP", "CGTEST.CGP", "CGDOCS.CGP")
+ALWAYS = ("CGTEST.CGP", "CGDOCS.CGP")
 
 
 def plain(name):
