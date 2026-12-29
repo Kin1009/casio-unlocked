@@ -44,6 +44,7 @@ impl Installer {
         self.flow_written = false;
         self.go = false;
         self.ticks_on = None;
+        self.by_file = false;
         self.tell = false;
         self.fetch_failed = false;
         self.plus_done = None;
@@ -156,6 +157,10 @@ impl Installer {
         self.tell = self.tells();
         let on: Vec<String> = self.list.rows().iter().enumerate().filter(|(i, _)| t.on[*i]).map(|(i, r)| t.board[i].and_then(|b| r.boards.get(b)).map_or(r.id.clone(), |b| format!("{}={b}", r.id))).collect();
         log::line(&format!("pressed the CG100+ page's button: {} (tell {})", on.join(" "), self.tell));
+        if t.files.is_some() {
+            let take = self.list.wanted(&t, self.on_big());
+            log::line(&format!("cg100+: file by file: {}", self.list.parts.iter().zip(take).filter(|p| p.1).map(|p| p.0.id.as_str()).collect::<Vec<_>>().join(" ")));
+        }
         self.ticks_on = Some(t);
         self.start_go(cx);
     }
@@ -550,6 +555,9 @@ impl Installer {
                 (None, _) => ("Next, CG100+.".into(), "Unplug the cable, plug it back in, and press OK for USB Flash.\nCG100+ goes on by itself.".into(), None),
             };
         }
+        if self.by_file {
+            return ("Choose the files.".into(), "Each one adds something to CG100+. What needs a file that isn't there is grey on the calculator.\nA tick also ticks the files it needs.".into(), None);
+        }
         let rows = self.list.rows();
         let new: Vec<&str> = cgplus::new_rows(&self.list, &self.on_calc_now(), self.on_big()).iter().map(|i| rows[*i].title.as_str()).collect();
         let body = if new.is_empty() {
@@ -562,6 +570,9 @@ impl Installer {
 
     /// The subjects, one under the other; then what is no subject.
     pub(super) fn ticks_view(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        if self.by_file {
+            return self.files_view(cx);
+        }
         let big = self.on_big();
         let t = self.ticked();
         let new = cgplus::new_rows(&self.list, &self.on_calc_now(), big);
@@ -576,13 +587,100 @@ impl Installer {
             .enumerate()
             .map(|(at, i)| {
                 let mut with = t.clone();
-                with.on[i] = true;
+                self.list.set_row(&mut with, i, true, big);
                 // Said on the tile before anyone ticks it, unless nothing fits anyway.
                 let full = !t.on[i] && left >= 0 && self.left_with(&with) < 0;
-                self.tile(at, i, &rows[i], &t, full, new.contains(&i), cx).when(first == Some(i), |d| d.mt(px(18.)))
+                self.tile(at + 1, i, &rows[i], &t, full, new.contains(&i), cx).when(first == Some(i), |d| d.mt(px(18.)))
             })
             .collect();
-        self.panel_box().child(self.list("subjects").gap(px(2.)).children(tiles))
+        let go = self.chevron();
+        let files = self
+            .list_row(0, "by-file", cx)
+            .items_center()
+            .mb(px(10.))
+            .child(div().flex_1().min_w_0().child(div().text_size(px(17.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child("Choose file by file")).child(small("Every .CGP file of this version, each with its own tick.").text_color(rgb(GREY))))
+            .child(go)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                log::line("pressed Choose file by file");
+                // It starts with everything ticked, unless they chose by file before.
+                let mut t = this.ticked();
+                if t.files.is_none() {
+                    this.list.set_all(&mut t, true, this.on_big());
+                }
+                (this.by_file, this.ticks_on) = (true, Some(t));
+                cx.notify();
+            }));
+        self.panel_box().child(self.list("subjects").gap(px(2.)).child(files).children(tiles))
+    }
+
+    /// Every file of this version, with a tick of its own.
+    fn files_view(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let (big, t, on) = (self.on_big(), self.ticked(), self.on_calc_now());
+        let (take, locked, left) = (self.list.wanted(&t, big), self.list.locked(), self.left_with(&t));
+        let all = |id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>| {
+            word(id, label).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                let mut t = this.ticked();
+                this.list.set_all(&mut t, on, this.on_big());
+                this.ticks_on = Some(t);
+                cx.notify();
+            }))
+        };
+        let top = div().flex().flex_none().gap(px(8.)).pb(px(8.)).child(all("all-files", "Tick all", true, cx)).child(all("no-files", "Untick all", false, cx));
+        let parts = self.list.parts.clone();
+        let offered: Vec<usize> = (0..parts.len()).filter(|k| self.list.offered(*k, big)).collect();
+        let rows: Vec<Btn> = offered
+            .into_iter()
+            .enumerate()
+            .map(|(at, k)| {
+                let (p, files) = (&parts[k], self.list.files_of(k, big));
+                let name = files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", ");
+                let there = files.iter().any(|f| on.size(&f.name).is_some() || cgplus::other_name(&f.name).is_some_and(|o| on.size(&o).is_some()));
+                let mut with = t.clone();
+                self.list.set_file(&mut with, k, true, big);
+                let size = if !take[k] && left >= 0 && self.left_with(&with) < 0 { "No room".into() } else { kb(self.list.part_bytes(k, big)) };
+                let needs: Vec<&str> = p.needs.iter().filter_map(|n| parts.iter().find(|q| q.id == *n)).flat_map(|q| &q.files).map(|f| f.name.as_str()).collect();
+                let note = if locked[k] {
+                    Some(small("Always copied: CG100+ needs it.").text_color(rgb(GREY)))
+                } else if there && !take[k] {
+                    Some(small("On the calculator now. It will be taken off.").text_color(rgb(RED)))
+                } else {
+                    (!needs.is_empty()).then(|| small(format!("Needs {}", and(&needs))).text_color(rgb(GREY)))
+                };
+                let tick = self.tick_box(take[k], false).mt(px(2.)).when(locked[k], |d| d.opacity(0.45));
+                self.list_row(at, SharedString::from(format!("file-{}", p.id)), cx)
+                    .py(px(7.))
+                    .when(!locked[k], |d| {
+                        d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            let (mut t, big) = (this.ticked(), this.on_big());
+                            let now = this.list.wanted(&t, big)[k];
+                            this.list.set_file(&mut t, k, !now, big);
+                            this.ticks_on = Some(t);
+                            cx.notify();
+                        }))
+                    })
+                    .child(tick)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_baseline()
+                                    .gap(px(8.))
+                                    .line_height(px(24.))
+                                    .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(p.title.clone()))
+                                    .child(div().text_size(px(13.)).text_color(rgb(GREY)).child(name))
+                                    .child(div().flex_1())
+                                    .child(div().flex_none().text_size(px(13.)).text_color(rgb(GREY)).child(size)),
+                            )
+                            .when(!p.about.is_empty(), |d| d.child(small(p.about.clone())))
+                            .children(note),
+                    )
+            })
+            .collect();
+        let eact = small(format!("eActivity has a file of its own, {}. It comes with eActivity, in Games and apps.", crate::payload::EACT_PART)).text_color(rgb(GREY)).pt(px(10.));
+        self.panel_box().child(top).child(self.list("files").gap(px(2.)).children(rows).child(eact))
     }
 
     /// Under the page's words: what goes, what it takes and leaves, or what stands in the way.
@@ -620,7 +718,8 @@ impl Installer {
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         let mut t = this.ticked();
-                        (t.on[i], t.board[i]) = (true, Some(k));
+                        this.list.set_row(&mut t, i, true, this.on_big());
+                        t.board[i] = Some(k);
                         this.ticks_on = Some(t);
                         cx.notify();
                     }))
@@ -631,7 +730,8 @@ impl Installer {
             .py(px(8.))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 let mut t = this.ticked();
-                t.on[i] = !t.on[i];
+                let on = !t.on[i];
+                this.list.set_row(&mut t, i, on, this.on_big());
                 this.ticks_on = Some(t);
                 cx.notify();
             }))
@@ -667,6 +767,12 @@ impl Installer {
         let (was, t, on) = (self.first_ticks(), self.ticked(), self.on_calc_now());
         let gone = self.plan_for(&t).remove;
         let big = self.on_big();
+        // File by file, the rows say which; here is how many.
+        if self.by_file || t.files.is_some() {
+            let take = self.list.wanted(&t, big);
+            let n = (0..take.len()).filter(|k| !take[*k] && self.list.files_of(*k, big).iter().any(|f| gone.contains(&f.name) || cgplus::other_name(&f.name).is_some_and(|o| gone.contains(&o)))).count();
+            return (n > 0).then(|| format!("{n} file{} will be taken off the calculator. Your settings and files stay.", if n == 1 { "" } else { "s" }));
+        }
         let off: Vec<String> = self
             .list
             .rows()
@@ -683,12 +789,13 @@ impl Installer {
         let t = self.ticked();
         let rows = self.list.rows();
         let subjects = || rows.iter().enumerate().filter(|(_, r)| r.subject);
-        if subjects().next().is_some() && !subjects().any(|(i, _)| t.on[i]) {
+        if t.files.is_none() && subjects().next().is_some() && !subjects().any(|(i, _)| t.on[i]) {
             return ("Tick at least one subject.".into(), true);
         }
         if self.tells() {
             if let Some((_, r)) = subjects().find(|(i, r)| t.on[*i] && r.boards.len() > 1 && t.board[*i].is_none()) {
-                return (format!("Pick your exam board for {}: this app can't see which one the calculator has.", r.title), true);
+                let back = if self.by_file { "Go back and pick" } else { "Pick" };
+                return (format!("{back} your exam board for {}: this app can't see which one the calculator has.", r.title), true);
             }
         }
         let left = self.left_with(&t);
@@ -787,6 +894,9 @@ impl Installer {
     // -------------------------------------------------------------- demo states
 
     pub(super) fn demo_plus(&mut self, d: &str) {
+        if d.starts_with("plus-files") {
+            self.list = cgplus::built_in();
+        }
         let core = |l: &List| l.parts[0].files[0].clone();
         let drive = || Some(Drive { dev: "/dev/sdx1".into(), disk: "/dev/sdx".into(), size: 15_000_000 });
         let look = |plus: OnCalc, big: bool, free: u64| Look {
@@ -811,7 +921,7 @@ impl Installer {
         // 2.0.0 with A-level Maths (Edexcel), Biology and Physics, without Geometry and Financial.
         let rows = self.list.rows();
         let row = |id: &str| rows.iter().position(|r| r.id == id).expect("a row of the demo list");
-        let none = || Ticks { on: vec![false; rows.len()], board: rows.iter().map(|_| Some(0)).collect() };
+        let none = || Ticks { on: vec![false; rows.len()], board: rows.iter().map(|_| Some(0)).collect(), files: None };
         let mut some = none();
         for id in ["maths", "biology", "physics", "cgpython"] {
             some.on[row(id)] = true;
@@ -844,7 +954,7 @@ impl Installer {
                 self.storage_on = false;
             }
             "plus-update" | "plus-updating" | "plus-update-parts" | "plus-getting" | "plus-nonet" => plug(old),
-            "plus-current" | "plus-current-offline" | "plus-parts" | "plus-parts-off" | "plus-parts-full" => plug(full),
+            "plus-current" | "plus-current-offline" | "plus-parts" | "plus-parts-off" | "plus-parts-full" | "plus-files" | "plus-files-off" => plug(full),
             // Put on by hand: files, no record.
             "plus-hand" | "plus-hand-more" => {
                 let mut l = full;
@@ -892,6 +1002,14 @@ impl Installer {
                 t.on[row("cgpython")] = false;
                 t.on[row("chemistry")] = true;
                 (self.step, self.ticks_on) = (Step::Plus, Some(t));
+            }
+            "plus-files" | "plus-files-off" => {
+                let mut t = some.clone();
+                self.list.set_all(&mut t, true, true);
+                if d == "plus-files-off" {
+                    self.list.set_file(&mut t, self.list.parts.iter().position(|p| p.id == "cgpython").expect("Python"), false, true);
+                }
+                (self.step, self.by_file, self.ticks_on) = (Step::Plus, true, Some(t));
             }
             "plus-hand-more" => {
                 self.step = Step::Plus;

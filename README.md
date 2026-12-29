@@ -15,7 +15,9 @@ Linux x86_64 and macOS (the tested build is macOS x86_64), with a [GPUI](https:/
 - **Update, add, repair CG100+**: in USB Flash mode, without writing the OS. The app reads a small list
   (`cgplus.json`: version, what's new, each file's size and SHA-256) from CG100+'s latest release and fetches only the
   files it doesn't have. Without internet it uses the CG100+ inside the app.
-- **Choose parts**: which parts of CG100+ are on the calculator.
+- **Choose parts**: which parts of CG100+ are on the calculator, by subject, or file by file: every `.CGP` file has a tick
+  of its own, with what it adds and its size. A file brings the ones it needs. Only `CGOS.g3a` and `.CGCASIO.CGP` can't be
+  left out. An update keeps the choice.
 - **Games and apps**: copies them to a calculator that has the menu, without writing the OS. eActivity goes on with its
   part file `.CGEACT.CGP`; an update of CG100+ leaves that file alone.
 - **Storage size**, **Restore stock OS** (CASIO's unmodified OS; files on the calculator stay) and **Rescue**.

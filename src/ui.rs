@@ -230,6 +230,8 @@ struct Installer {
     list_rx: Option<Receiver<Result<List, Net>>>,
     /// The ticks, once someone has touched them. None: worked out from the drive (cgplus::picks).
     ticks_on: Option<cgplus::Ticks>,
+    /// The CG100+ page shows every file with a tick of its own.
+    by_file: bool,
     /// The page was answered: CG100+ is told the subjects.
     tell: bool,
     /// CG100+ with an OS write before it.
@@ -339,6 +341,7 @@ impl Installer {
             net: Net::Asking,
             list_rx: None,
             ticks_on: None,
+            by_file: false,
             tell: false,
             flow: false,
             flow_written: false,
@@ -1182,7 +1185,7 @@ impl Installer {
                 }
                 if self.step == Step::Plus {
                     self.plus_done = Some(self.list.version.clone());
-                    (self.ticks_on, self.tell) = (None, false);
+                    (self.ticks_on, self.tell, self.by_file) = (None, false, false);
                 }
                 (self.go, self.look) = (false, None);
                 self.step = Step::Done;
@@ -1868,6 +1871,12 @@ impl Installer {
 
     fn go_back(&mut self, cx: &mut Context<Self>) {
         log::line("pressed Start over / Back");
+        // From the list of files back to the subjects: what is ticked stays.
+        if self.step == Step::Plus && self.by_file && self.error.is_none() {
+            self.by_file = false;
+            cx.notify();
+            return;
+        }
         let more = self.from_more && self.error.is_none();
         self.error = None;
         self.cut_off = false;

@@ -1621,7 +1621,7 @@ fn cgplus_checks(check: &mut dyn FnMut(&str, bool, String)) {
 
     // --- choices
     // The rows here are the two parts that may be left out: bbb, ccc.
-    let ticks = |on: &[bool]| Ticks { on: on.to_vec(), board: vec![None; on.len()] };
+    let ticks = |on: &[bool]| Ticks { on: on.to_vec(), board: vec![None; on.len()], files: None };
     let id = |l: &List, t: &Ticks| l.parts.iter().zip(l.wanted(t, true)).filter(|(_, on)| *on).map(|(p, _)| p.id.clone()).collect::<Vec<_>>().join(" ");
     let none = OnCalc::default();
     check("cg100+: first ticks: needed parts and the defaults", id(&l1, &picks(&l1, &none, true, 9_000_000)) == "core aaa bbb", String::new());
@@ -1862,7 +1862,7 @@ fn cgplus_checks(check: &mut dyn FnMut(&str, bool, String)) {
         }
         check(&format!("cg100+: cable out at each step, {what}: message, then one press repairs"), cuts > 5 && bad.is_empty(), format!("{cuts} places, CG100+ still starts after {old_whole} {bad:?}"));
     }
-    let r = Record { version: "2.0.0".into(), writing: false, core: sha.clone(), parts: vec![("a".into(), true), ("b".into(), false)], subjects: vec![("maths".into(), Some("edexcel".into())), ("physics".into(), Some(String::new())), ("biology".into(), None)], tell: false, files: vec!["CGOS.g3a".into()] };
+    let r = Record { version: "2.0.0".into(), writing: false, core: sha.clone(), parts: vec![("a".into(), true), ("b".into(), false)], subjects: vec![("maths".into(), Some("edexcel".into())), ("physics".into(), Some(String::new())), ("biology".into(), None)], tell: false, files: vec!["CGOS.g3a".into()], own: vec![("cgx".into(), true), ("cgy".into(), false)] };
     check("cg100+: the record reads back; one cut short asks for a repair", Record::parse(&r.text()) == r && Record::parse(&r.text()[..20]).writing && Record::parse("").writing && Record::parse(&r.text().replace("CGOS.g3a", "CG100P.CFG")).files.is_empty(), String::new());
     let _ = fs::remove_dir_all(&base);
 }
@@ -1965,6 +1965,39 @@ fn subject_checks(check: &mut dyn FnMut(&str, bool, String)) {
     let c = l2.carry(&l1, &t, picks(&l2, &none, true, 14_000_000));
     check("subjects: another list in between keeps the answers", show(&l2, &c) == show(&l1, &t), show(&l2, &c));
 
+    // --- every file with a tick of its own. "must": only the core and Python can't be left out.
+    let lm = parse_list(&t1.replace(r#""needed":true"#, r#""must":false,"needed":true"#).replacen(r#""must":false"#, r#""must":true"#, 1).replacen(r#""id":"cgpython""#, r#""must":true,"id":"cgpython""#, 1)).expect("a list with must");
+    let at = |l: &List, id: &str| l.parts.iter().position(|p| p.id == id).expect("a part");
+    let wm = |t: &Ticks| lm.parts.iter().zip(lm.wanted(t, true)).filter(|x| x.1).map(|x| x.0.id.clone()).collect::<Vec<_>>().join(" ");
+    check("files: an older list's needed parts can't be left out", l1.parts[at(&l1, "cgmaths")].must && !lm.parts[at(&lm, "cgmaths")].must, String::new());
+    let mut a = picks(&lm, &none, true, 14_000_000);
+    lm.set_all(&mut a, true, true);
+    check("files: all of them", wm(&a).split(' ').count() == lm.parts.len() && a.on.iter().all(|x| *x), wm(&a));
+    let mut s = a.clone();
+    lm.set_all(&mut s, true, false);
+    check("files: all of them on 4.7 MB leaves out what is for 15 MB", !lm.wanted(&s, false)[at(&lm, "cggiac")] && lm.wanted(&s, false)[at(&lm, "cglangvi")], String::new());
+    let mut b = a.clone();
+    lm.set_all(&mut b, false, true);
+    check("files: none leaves what CG100+ can't do without, and no subject", wm(&b) == "cgos cgpython" && lm.answers(&b).is_none(), wm(&b));
+    lm.set_file(&mut b, at(&lm, "cgpython"), false, true);
+    check("files: what can't be left out stays", wm(&b) == "cgos cgpython", wm(&b));
+    lm.set_file(&mut b, at(&lm, "cgdisc"), true, true);
+    check("files: a file brings the one it needs, whose subject stays unticked", wm(&b) == "cgos cgpython cgcs cgdisc" && show(&lm, &b) == "further=aqa cgpython", format!("{} / {}", wm(&b), show(&lm, &b)));
+    lm.set_file(&mut b, at(&lm, "cgcs"), false, true);
+    check("files: without a file goes what needs it, and the subject with its last file", wm(&b) == "cgos cgpython" && show(&lm, &b) == "cgpython", format!("{} / {}", wm(&b), show(&lm, &b)));
+    lm.set_file(&mut b, at(&lm, "cgphys"), true, true);
+    lm.set_file(&mut b, at(&lm, "cgapps"), true, true);
+    check("files: a subject's file ticks the subject", show(&lm, &b) == "physics cgpython cgapps", show(&lm, &b));
+    let row = |l: &List, id: &str| l.rows().iter().position(|r| r.id == id).expect("a row");
+    let mut c = b.clone();
+    lm.set_row(&mut c, row(&lm, "further"), true, true);
+    check("files: a subject ticked afterwards brings its files", wm(&c) == "cgos cgpython cgmaths cgfurth cgphys cgcs cgdisc cgapps", wm(&c));
+    lm.set_row(&mut c, row(&lm, "physics"), false, true);
+    check("files: a subject unticked afterwards takes its files along", !wm(&c).contains("cgphys") && wm(&c).contains("cgfurth"), wm(&c));
+    let c2 = l2.carry(&lm, &b, picks(&l2, &none, true, 14_000_000));
+    let w2 = l2.wanted(&c2, true);
+    check("files: another list in between keeps them, and a new subject isn't ticked by itself", w2[at(&l2, "cgphys")] && !w2[at(&l2, "cgfurth")] && !w2[at(&l2, "cggiac")] && !w2[at(&l2, "cggeo")], show(&l2, &c2));
+
     // --- on a drive
     let own = f1[0].1.as_slice();
     let mine: &[(&str, &[u8])] = &[("CG100P.CFG", b"settings"), ("CG100P.VAR", b"variables"), ("NOTES.TXT", b"mine"), ("CGMINE.TXT", b"mine too")];
@@ -2041,9 +2074,46 @@ fn subject_checks(check: &mut dyn FnMut(&str, bool, String)) {
     let root = drive("v102", &[mine, &[("mpm.bin", own), ("CGOS.g3a", &one)]].concat());
     check("subjects: from 1.0.2 the question comes once", state(&root, &l1k) == Home::Update(Some("1.0.2".into())) && asks(&l1k, &look(&root).plus, true) && show(&l1k, &now(&root, &l1k)) == "maths=aqa cgpython cgapps cggiac cgprob", String::new());
 
+    // --- chosen file by file
+    let root = drive("own", mine);
+    let mut e = now(&root, &lm);
+    lm.set_all(&mut e, true, true);
+    let r = go(&root, &lm, &e, true, 14_000_000, usize::MAX);
+    check("files: all of them go on", r.is_ok() && cgps(&root) == "APPS CS DISC FURTH GIAC LANGVI MATHS PHYS PROB PYTHON", format!("{r:?} {}", cgps(&root)));
+    let _ = fs::remove_file(root.join(ANSWERS));
+    let mut e = now(&root, &lm);
+    for id in ["cgmaths", "cgapps"] {
+        lm.set_file(&mut e, at(&lm, id), false, true);
+    }
+    let r = go(&root, &lm, &e, !lm.same_subjects(&now(&root, &lm), &e), 14_000_000, usize::MAX);
+    check("files: what is unticked comes off, with what needs it; nothing else does", r.is_ok() && cgps(&root) == "CS DISC LANGVI PHYS PROB PYTHON" && safe(&root), format!("{r:?} {}", cgps(&root)));
+    let _ = fs::remove_file(root.join(ANSWERS));
+    check("files: a file left out is no fault, and the page shows the choice again", state(&root, &lm) == Home::Current("2.0.0".into()) && wm(&now(&root, &lm)) == wm(&e) && !changes(&plan(&lm, &now(&root, &lm), &look(&root).plus, true, false), &look(&root).plus), format!("{:?} {}", state(&root, &lm), wm(&now(&root, &lm))));
+    let lm2 = parse_list(&t2.replace(r#""needed":true"#, r#""must":false,"needed":true"#).replacen(r#""must":false"#, r#""must":true"#, 1)).expect("a later list with must");
+    let mut cuts = 0;
+    let mut bad = vec![];
+    loop {
+        let root = drive("own-pull", mine);
+        go(&root, &lm, &e, true, 14_000_000, usize::MAX).expect("goes on");
+        let _ = fs::remove_file(root.join(ANSWERS));
+        let up = now(&root, &lm2);
+        if go(&root, &lm2, &up, false, 14_000_000, cuts).is_ok() {
+            check("files: an update keeps the choice, and what's new in it isn't a subject by itself", cgps(&root) == "CS DISC LANGVI PHYS PROB PYTHON" && state(&root, &lm2) == Home::Current("2.1.0".into()) && safe(&root), cgps(&root));
+            break;
+        }
+        if cuts > 0 {
+            let r = go(&root, &lm2, &now(&root, &lm2), false, 14_000_000, usize::MAX);
+            if r.is_err() || cgps(&root) != "CS DISC LANGVI PHYS PROB PYTHON" || state(&root, &lm2) != Home::Current("2.1.0".into()) {
+                bad.push(format!("step {cuts}: {r:?} {}", cgps(&root)));
+            }
+        }
+        cuts += 1;
+    }
+    check("files: cable out at each step of that update: one press mends it, with the same files", cuts > 5 && bad.is_empty(), format!("{cuts} places {bad:?}"));
+
     // --- 4.7 MB: what doesn't fit is refused before anything changes
     let stock = apps::look_sized(&drive("small", mine), 1_800_000, STOCK_BYTES);
-    let all = Ticks { on: vec![true; l1.rows().len()], board: vec![Some(0); l1.rows().len()] };
+    let all = Ticks { on: vec![true; l1.rows().len()], board: vec![Some(0); l1.rows().len()], files: None };
     let p = plan(&l1, &all, &stock.plus, false, true);
     check("subjects: 4.7 MB: all of it is counted before copying, without what is for 15 MB", p.more > 1_800_000 && !p.want.iter().any(|f| f.name == "CGGIAC.CGP"), format!("{}", p.more));
 

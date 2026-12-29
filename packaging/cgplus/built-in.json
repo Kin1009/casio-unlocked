@@ -13,6 +13,7 @@
    "title": "CG100+",
    "about": "Calculate, graphs, search and settings.",
    "needed": true,
+   "must": true,
    "on": true,
    "files": [
     {
@@ -27,6 +28,7 @@
    "title": "Subject Forms",
    "about": "What draws and solves the forms of Biology, Chemistry, Physics and GCSE Maths. None of them opens without it",
    "needed": true,
+   "must": false,
    "on": true,
    "needs": [],
    "files": [
@@ -42,6 +44,7 @@
    "title": "Python",
    "about": "The Python app: MicroPython 1.29",
    "needed": false,
+   "must": false,
    "on": true,
    "needs": [],
    "files": [
@@ -57,6 +60,7 @@
    "title": "Python: numpy",
    "about": "numpy for scripts in the Python app (CG100+ extras on)",
    "needed": false,
+   "must": false,
    "on": true,
    "needs": [
     "cgpython"
@@ -74,6 +78,7 @@
    "title": "A-level Maths",
    "about": "Solve a Question, its tools in Equation, Distribution, Calculate and Graph&Table, and the formula forms",
    "needed": true,
+   "must": false,
    "on": true,
    "needs": [],
    "files": [
@@ -97,6 +102,7 @@
    "title": "Further Maths",
    "about": "Further Maths in Solve a Question: AQA (7367) and the options of Edexcel, OCR and OCR MEI",
    "needed": false,
+   "must": false,
    "on": true,
    "needs": [
     "cgmaths"
@@ -123,6 +129,7 @@
    "title": "Biology",
    "about": "Biology on HOME: AQA A-level (7402)",
    "needed": false,
+   "must": false,
    "on": true,
    "needs": [
     "cgforms"
@@ -145,6 +152,7 @@
    "title": "Chemistry",
    "about": "Chemistry on HOME: AQA A-level (7405)",
    "needed": false,
+   "must": false,
    "on": true,
    "needs": [
     "cgforms"
@@ -167,6 +175,7 @@
    "title": "Physics",
    "about": "Physics on HOME: AQA A-level (7408)",
    "needed": false,
+   "must": false,
    "on": true,
    "needs": [
     "cgforms"
@@ -189,6 +198,7 @@
    "title": "GCSE Maths",
    "about": "GCSE Maths on HOME: Higher, AQA (8300) and Edexcel (1MA1)",
    "needed": false,
+   "must": false,
    "on": true,
    "needs": [
     "cgmaths",
@@ -213,6 +223,7 @@
    "title": "Computer Science",
    "about": "Computer Science on HOME: AQA A-level (7517); and Base-N's TOOLS",
    "needed": false,
+   "must": false,
    "on": true,
    "needs": [],
    "files": [
@@ -233,6 +244,7 @@
    "title": "Discrete",
    "about": "Solve a Question > Further: Discrete (AQA Further Maths 7367; Edexcel's Decision Maths, OCR's Discrete, MEI's Algorithms)",
    "needed": false,
+   "must": false,
    "on": true,
    "needs": [
     "cgcs"
@@ -259,6 +271,7 @@
    "title": "Geometry, Financial",
    "about": "The Geometry and Financial apps",
    "needed": false,
+   "must": false,
    "on": true,
    "needs": [],
    "files": [
@@ -274,6 +287,7 @@
    "title": "Units",
    "about": "Units in Calculate: 5 km/h × 20 min = 1.67 km, any unit into another, the physical constants with theirs",
    "needed": false,
+   "must": false,
    "on": true,
    "needs": [],
    "files": [
@@ -289,6 +303,7 @@
    "title": "Slope Field",
    "about": "Equation > Differential Equation: slope fields, solution curves and phase planes drawn",
    "needed": false,
+   "must": false,
    "on": true,
    "needs": [
     "cgmaths"
@@ -306,6 +321,7 @@
    "title": "Self-test",
    "about": "System > Version > TOOLS > Self-test: CG100+ tries itself out on the calculator and says what is not as it should be",
    "needed": true,
+   "must": false,
    "on": true,
    "needs": [],
    "files": [
@@ -321,6 +337,7 @@
    "title": "Practise",
    "about": "Questions on the science forms and on maths, one after the other, each with a verdict on your answer and its Working",
    "needed": false,
+   "must": false,
    "on": true,
    "needs": [],
    "files": [
@@ -336,6 +353,7 @@
    "title": "Show Me",
    "about": "HOME's search, and TOOLS in Solve a Question: the calculator presses the keys of an example itself, then it is your turn",
    "needed": false,
+   "must": false,
    "on": true,
    "needs": [],
    "files": [
@@ -351,6 +369,7 @@
    "title": "Documents",
    "about": "The pages CAS writes on: sums, equations, graphs and tables that follow when a number changes. Also picks the background picture",
    "needed": true,
+   "must": false,
    "on": true,
    "needs": [],
    "files": [
@@ -366,6 +385,7 @@
    "title": "Notes",
    "about": "What draws and searches the subjects' notes",
    "needed": true,
+   "must": false,
    "on": true,
    "needs": [],
    "files": [
@@ -381,6 +401,7 @@
    "title": "Casio's apps",
    "about": "Graph & Table, Statistics, Distribution, Spreadsheet, Equation, 3D Graph, Conics, Recursion, Matrix, My files and Prob Sim",
    "needed": true,
+   "must": true,
    "on": true,
    "needs": [],
    "files": [
@@ -396,6 +417,7 @@
    "title": "Vietnam school",
    "about": "With the language set to Tiếng Việt: science and maths, grades 9 to 12",
    "needed": false,
+   "must": false,
    "on": true,
    "needs": [],
    "files": [
@@ -411,6 +433,7 @@
    "title": "E-CON5 sensors",
    "about": "The E-CON5 app: sensors on an ESP32-C3 on the 3-pin port, captured into lists, graphs and CSV",
    "needed": false,
+   "must": false,
    "on": true,
    "needs": [],
    "files": [
@@ -426,6 +449,7 @@
    "title": "A-level Maths: notes",
    "about": "Notes for A-level Maths: AQA, Edexcel, OCR and OCR MEI",
    "needed": false,
+   "must": false,
    "on": true,
    "needs": [
     "cgnotes"
@@ -451,6 +475,7 @@
    "title": "Further Maths: notes",
    "about": "Notes for Further Maths: AQA, Edexcel, OCR and OCR MEI",
    "needed": false,
+   "must": false,
    "on": true,
    "needs": [
     "cgnotes"
@@ -477,6 +502,7 @@
    "title": "Biology: notes",
    "about": "Notes for AQA A-level Biology (7402), with the required practicals",
    "needed": false,
+   "must": false,
    "on": true,
    "needs": [
     "cgnotes"
@@ -499,6 +525,7 @@
    "title": "Chemistry: notes",
    "about": "Notes for AQA A-level Chemistry (7405), with the required practicals",
    "needed": false,
+   "must": false,
    "on": true,
    "needs": [
     "cgnotes"
@@ -521,6 +548,7 @@
    "title": "Physics: notes",
    "about": "Notes for AQA A-level Physics (7408), with the required practicals",
    "needed": false,
+   "must": false,
    "on": true,
    "needs": [
     "cgnotes"
@@ -543,6 +571,7 @@
    "title": "Computer Science: notes",
    "about": "Notes for AQA A-level Computer Science (7517)",
    "needed": false,
+   "must": false,
    "on": true,
    "needs": [
     "cgnotes"
@@ -565,6 +594,7 @@
    "title": "GCSE Maths: notes",
    "about": "Notes for GCSE Maths, Higher: AQA (8300) and Edexcel (1MA1)",
    "needed": false,
+   "must": false,
    "on": true,
    "needs": [
     "cgnotes"
@@ -588,6 +618,7 @@
    "title": "GCSE Biology",
    "about": "Notes for AQA GCSE Biology (8461) and Combined Science, Higher",
    "needed": false,
+   "must": false,
    "on": false,
    "needs": [
     "cgnotes"
@@ -610,6 +641,7 @@
    "title": "GCSE Chemistry",
    "about": "Notes for AQA GCSE Chemistry (8462) and Combined Science, Higher",
    "needed": false,
+   "must": false,
    "on": false,
    "needs": [
     "cgnotes"
@@ -632,6 +664,7 @@
    "title": "GCSE Physics",
    "about": "Notes for AQA GCSE Physics (8463) and Combined Science, Higher",
    "needed": false,
+   "must": false,
    "on": false,
    "needs": [
     "cgnotes"
@@ -654,6 +687,7 @@
    "title": "CG100+ in French",
    "about": "CG100+'s own words in French. Tick it if your calculator is set to French",
    "needed": false,
+   "must": false,
    "on": false,
    "needs": [],
    "files": [
@@ -669,6 +703,7 @@
    "title": "CG100+ in Spanish",
    "about": "CG100+'s own words in Spanish. Tick it if your calculator is set to Spanish",
    "needed": false,
+   "must": false,
    "on": false,
    "needs": [],
    "files": [
@@ -684,6 +719,7 @@
    "title": "CG100+ in Portuguese",
    "about": "CG100+'s own words in Portuguese. Tick it if your calculator is set to Portuguese",
    "needed": false,
+   "must": false,
    "on": false,
    "needs": [],
    "files": [
@@ -699,6 +735,7 @@
    "title": "CG100+ in Italian",
    "about": "CG100+'s own words in Italian. Tick it if your calculator is set to Italian",
    "needed": false,
+   "must": false,
    "on": false,
    "needs": [],
    "files": [
@@ -714,6 +751,7 @@
    "title": "CG100+ in Dutch",
    "about": "CG100+'s own words in Dutch. Tick it if your calculator is set to Dutch",
    "needed": false,
+   "must": false,
    "on": false,
    "needs": [],
    "files": [
@@ -729,6 +767,7 @@
    "title": "CG100+ in Vietnamese",
    "about": "CG100+ in Vietnamese. Tick it, then pick Tiếng Việt in System > Language",
    "needed": false,
+   "must": false,
    "on": false,
    "needs": [],
    "files": [
@@ -744,6 +783,7 @@
    "title": "Extra CAS app (most don't need it)",
    "about": "Algebra with letters on a page of its own. Off until System > CG100+ > CAS is On",
    "needed": false,
+   "must": false,
    "on": false,
    "needs": [
     "cgdocs",
