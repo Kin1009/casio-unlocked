@@ -210,6 +210,10 @@ pub trait Transport {
     fn read(&mut self, n: usize, timeout: Duration) -> R<Vec<u8>>;
     /// The calc said 06 "0306D": it drops off USB and comes back. Wait for it and reopen.
     fn reconnect(&mut self) -> R<()>;
+    /// Takes whatever the calc still has to say from before, and forgets it. Returns how many bytes that was.
+    fn drain(&mut self) -> R<usize> {
+        Ok(0)
+    }
     /// The flasher was already running when this session opened (there's no reconnect to notice it by).
     fn flasher_is_up(&mut self) {}
     /// How long reconnect waits (BACK_WITHIN unless told otherwise).
@@ -324,7 +328,15 @@ fn ack_or_reconnect(tr: &mut dyn Transport, what: &str) -> R<()> {
 /// checks every packet, so a calc that isn't really in the flasher fails there, before any write.
 pub fn stage_info(tr: &mut dyn Transport, ev: &mut dyn FnMut(Event)) -> R<(Option<String>, bool)> {
     tr.write(&simple(0x05, 0x00))?;
-    let got = tr.read(6, READ_TIMEOUT)?;
+    let mut got = tr.read(6, READ_TIMEOUT)?;
+    if got != ack() && got != nak04() {
+        // An answer to something else: a reply nobody fetched when an earlier session broke off. Every later answer would
+        // be one behind, in every new try too. Those go, and the calc is asked once more.
+        let n = tr.drain()?;
+        crate::log::line(&format!("check: calc answered {:?}, then {n} more bytes; asking again", show(&got)));
+        tr.write(&simple(0x05, 0x00))?;
+        got = tr.read(6, READ_TIMEOUT)?;
+    }
     if got == nak04() {
         return Err(Fail::OsErrorMode);
     }
@@ -693,6 +705,11 @@ impl MockCalc {
         }
     }
 
+    /// A reply that nobody fetched, from before this session.
+    pub fn left_over(&mut self, b: &[u8]) {
+        self.out.extend_from_slice(b);
+    }
+
     pub fn has_wr(&self) -> bool {
         self.wr.is_some() || self.had_wr
     }
@@ -749,6 +766,10 @@ impl MockCalc {
 }
 
 impl Transport for MockCalc {
+    fn drain(&mut self) -> R<usize> {
+        Ok(std::mem::take(&mut self.out).len())
+    }
+
     fn reconnect(&mut self) -> R<()> {
         if !self.need_reconnect {
             return proto("mock: reconnect without 0306D".into());

@@ -5,6 +5,8 @@ mod calclog;
 mod cgplus;
 mod cudb;
 mod device;
+#[cfg(feature = "fake-drive")]
+mod disktest;
 mod files;
 mod fromcalc;
 mod hold;
@@ -106,6 +108,10 @@ fn main() {
         Some("fromcalc") => fromcalc::cli(&args[1..]),
         #[cfg(feature = "fake-drive")]
         Some("calclog") => calclog::cli(&args[1..]),
+        #[cfg(feature = "fake-drive")]
+        Some("copytest") => cgplus::copytest(std::path::Path::new(&args[1]), None, &mut || {}),
+        #[cfg(feature = "fake-drive")]
+        Some("disktest") => disktest::cli(&args[1..]),
         #[cfg(target_os = "linux")]
         Some("drivetest") => storage::drivetest(),
         Some("--helper") => {

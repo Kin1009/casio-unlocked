@@ -95,7 +95,7 @@ fn disk_for_partition(dev: &str) -> String {
 
 pub fn find() -> Option<Drive> {
     // A 4.7/15 MB FAT volume alone is not enough: a small USB stick must never be treated as the calculator.
-    if !crate::mac::casio_products().iter().any(|p| p == "6103") {
+    if crate::payload::STANDIN || !crate::mac::casio_products().iter().any(|p| p == "6103") {
         return None;
     }
     let volumes = fs::read_dir("/Volumes").ok()?;

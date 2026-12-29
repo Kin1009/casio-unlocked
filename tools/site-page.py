@@ -9,7 +9,7 @@ SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'site-src')
 def page(site, v, date, repo):
     plat = json.load(open(os.path.join(site, 'latest.json')))['platforms']
     w, l = plat['windows-x86_64'], plat['linux-x86_64']
-    mb = lambda e: f"{e['size'] / 1e6:.1f} MB"
+    mb = lambda e: f"{e['size'] / 1e6:.1f}&nbsp;MB"
     for f in os.listdir(SRC):
         if not f.endswith('.in'):
             shutil.copy(os.path.join(SRC, f), os.path.join(site, f))

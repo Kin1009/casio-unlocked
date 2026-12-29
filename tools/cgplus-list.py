@@ -16,7 +16,7 @@
 
 packaging/cgplus/os.json ({"why": "...", "small": false, "loaders": [...]}) goes into both lists: a calculator whose
 add-in menu is one of these loaders has an OS that is too old, and the app writes the OS too. BUILD/os.json, if there is
-one, is used in its place. A build without CGGIAC.CGP (exact calculus, 15 MB storage) is refused: it is part of CG100+.
+one, is used in its place. A build without CGGIAC.CGP (exact calculus, 15 MB storage) is refused, unless CG_NO_GIAC=1 says that is meant.
 
 packaging/cgplus/known.json holds the SHA-256 of every core that was ever released, so an old one is recognised."""
 import hashlib
@@ -32,16 +32,23 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
 
 # Small parts of CG100+ itself, nobody's choice: always sent, no tick on "What do you study?".
-ALWAYS = ("CGFONT.CGP", "CGTEST.CGP", "CGDOCS.CGP")
+ALWAYS = ("CGTEST.CGP", "CGDOCS.CGP")
+
+
+def plain(name):
+    """A part file's name without the dot that hides it on the calculator (".CGMATHS.CGP"; before 29 Dec 2026 there was none)."""
+    return name.removeprefix(".")
 
 
 def required(p):
-    return p["required"] or p["file"] in ALWAYS
+    return p["required"] or plain(p["file"]) in ALWAYS
 
 
 def title(p):
     """The words beside the tick."""
-    return f"CG100+ in {p['title']}" if p.get("language") else "Exact Maths (giac)" if p["file"] == "CGGIAC.CGP" else p["title"]
+    if plain(p["file"]) == "CGCAS.CGP":
+        return "Extra CAS app (most don't need it)"
+    return f"CG100+ in {p['title']}" if p.get("language") else "Exact answers" if plain(p["file"]) == "CGGIAC.CGP" else p["title"]
 
 
 def load(*p):
@@ -107,14 +114,14 @@ def make(build, date, news, entry):
             sys.exit(f"cgplus-list.py: {name} isn't the one parts.json describes")
         return entry(name)
 
-    if all(p["file"] != "CGGIAC.CGP" for p in pj["parts"]):
-        sys.exit("cgplus-list.py: this build has no CGGIAC.CGP")
+    if all(plain(p["file"]) != "CGGIAC.CGP" for p in pj["parts"]) and os.environ.get("CG_NO_GIAC") != "1":
+        sys.exit("cgplus-list.py: this build has no CGGIAC.CGP (CG_NO_GIAC=1 if that's meant)")
     core = pj["core"]
     with open(os.path.join(build, core["file"]), "rb") as f:
         m = re.search(rb"CGSET:([0-9a-f]{8})", f.read())
     if not m or m.group(1).decode() != pj["set"]:
         sys.exit("cgplus-list.py: the core's set id isn't parts.json's")
-    ident = lambda f: f.rsplit(".", 1)[0].lower()
+    ident = lambda f: plain(f).rsplit(".", 1)[0].lower()
 
     def files(c):
         # A part with a "mark" (giac) carries that in place of the set id: one file fits several builds.
@@ -134,10 +141,17 @@ def make(build, date, news, entry):
             sys.exit(f"cgplus-list.py: {p['file']} isn't a part of this build")
         # What is only for the 15 MB storage is ticked there (PARTS-FORMAT.md, giac).
         q = {"id": ident(p["file"]), "title": title(p), "about": p["about"], "needed": required(p),
-             "on": p["default"] or "storage" in p, "needs": [ident(n) for n in p.get("needs", [])], "files": files(p)}
+             "on": (p["default"] or "storage" in p) and plain(p["file"]) != "CGCAS.CGP", "needs": [ident(n) for n in p.get("needs", [])], "files": files(p)}
         if p.get("subject"):
             q.update(subject=p["subject"], level=p["level"], boards=p["boards"])
         parts.append(q)
+    # giac is an engine and no choice: people took it for a second CAS (27 Dec 2026). It comes with A-level Maths, without a row of its own.
+    # The CAS app goes last: A-level Maths does algebra with letters by itself, and people thought they had to have it.
+    maths = next((q for q in parts if q["id"] == "cgmaths"), {})
+    for q in parts:
+        if q["id"] == "cggiac" and "subject" in maths:
+            q.update({k: maths[k] for k in ("subject", "level", "boards")})
+    parts.sort(key=lambda q: q["id"] == "cgcas")
     return {"version": pj["version"], "date": date, "news": list(news), "parts": parts}
 
 

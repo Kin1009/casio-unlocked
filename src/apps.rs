@@ -8,7 +8,7 @@ use crate::myfiles::{self, Format};
 use crate::payload::{self, APPS, Menu};
 use crate::storage::{self, Copy};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The drive as the Apps step sees it, read once when it shows up.
 #[derive(Clone, Debug)]
@@ -56,6 +56,13 @@ fn all_names() -> impl Iterator<Item = &'static str> {
     std::iter::once("mpm.bin").chain(APPS.iter().flat_map(|a| a.files.iter().copied()))
 }
 
+/// An app's file under the name an older version gave it, its path and size: eActivity's part with or without a dot.
+fn old_copy(root: &Path, name: &str) -> Option<(PathBuf, u64)> {
+    let p = root.join(cgplus::other_name(name).filter(|_| cgplus::eact_part(name))?);
+    let n = fs::metadata(&p).ok()?.len();
+    Some((p, n))
+}
+
 /// Reads the drive: free space, which menu, which of our files are there and whether they're current.
 pub fn look(root: &Path, free: u64) -> Look {
     look_sized(root, free, storage::total(root))
@@ -64,7 +71,7 @@ pub fn look(root: &Path, free: u64) -> Look {
 /// `look` for a drive of `total` bytes (the selftest's folders stand in for both sizes).
 pub fn look_sized(root: &Path, free: u64, total: u64) -> Look {
     let big = is_big(total);
-    let on_drive = fs::read(root.join("mpm.bin")).ok();
+    let on_drive = files::read_drive(&root.join("mpm.bin")).ok();
     let menu = payload::menu_kind(on_drive.as_deref());
     let menu_is = ["menu-876.bin", "menu-875.bin"]
         .into_iter()
@@ -73,11 +80,19 @@ pub fn look_sized(root: &Path, free: u64, total: u64) -> Look {
     for name in all_names() {
         let Ok(m) = fs::metadata(root.join(name)) else { continue };
         // Only read a file back when its size already matches one of ours.
-        let same = name != "mpm.bin" && m.len() == payload::size(name) && fs::read(root.join(name)).ok().zip(payload::get(name).ok()).is_some_and(|(a, b)| a == b);
+        let same = name != "mpm.bin" && m.len() == payload::size(name) && files::read_drive(&root.join(name)).ok().zip(payload::get(name).ok()).is_some_and(|(a, b)| a == b);
         have.push((name, m.len(), same));
     }
+    // Only an old copy under another name: its room is the new one's (install_all).
+    for name in all_names() {
+        if have.iter().all(|h| h.0 != name)
+            && let Some(m) = old_copy(root, name)
+        {
+            have.push((name, m.1, false));
+        }
+    }
     let old_loader = on_drive.as_deref().is_some_and(payload::old_loader);
-    let cgos = fs::read(root.join(cgplus::CORE)).ok();
+    let cgos = files::read_drive(&root.join(cgplus::CORE)).ok();
     let fmt = myfiles::format_for(cgos.as_deref());
     let plus = cgplus::read_calc(root, cgos.as_deref(), on_drive.as_deref());
     Look { free, menu, have, menu_is, total, files: vec![], big, old_loader, fmt, myfiles: myfiles::read_drive(root), plus }
@@ -145,7 +160,7 @@ pub fn install(root: &Path, free: u64, list: &[(&str, &str)], progress: &mut dyn
 /// The apps, then the person's own files (into "My files", or \CUDB\ for a CG100+ from before 1.0.3, as the
 /// items were converted: src/myfiles.rs), with one space check for both before anything is written. Returns how
 /// many of the files were copied (ones already there are left out).
-pub fn install_all(root: &Path, free: u64, list: &[(&str, &str)], mine: &[crate::cudb::Item], progress: &mut dyn FnMut(usize, usize)) -> Result<usize, Fail> {
+pub fn install_all(root: &Path, mut free: u64, list: &[(&str, &str)], mine: &[crate::cudb::Item], progress: &mut dyn FnMut(usize, usize)) -> Result<usize, Fail> {
     use crate::cudb;
     let folder = mine.first().is_some_and(|i| !i.name.is_empty());
     let mine_need = match (mine.is_empty(), folder) {
@@ -159,10 +174,20 @@ pub fn install_all(root: &Path, free: u64, list: &[(&str, &str)], mine: &[crate:
         files.push(Copy { name: dst.to_string(), data });
     }
     let need = storage::bytes_needed(root, &files);
+    // Old copies under another name go once the new files were read back, or first when both don't fit.
+    let mut old: Vec<_> = list.iter().filter_map(|f| old_copy(root, f.1)).collect();
+    let gone = |old: &[(PathBuf, u64)]| old.iter().try_for_each(|o| fs::remove_file(&o.0)).map_err(|e| Fail::Io(e.to_string()));
     if need + mine_need > free {
-        return Err(Fail::NoSpace { need: need + mine_need, free });
+        let back = old.iter().map(|o| storage::extra("", o.1, None)).sum::<u64>();
+        if need + mine_need > free + back {
+            return Err(Fail::NoSpace { need: (need + mine_need).saturating_sub(back), free });
+        }
+        gone(&old)?;
+        old.clear();
+        free += back;
     }
     storage::copy_all(root, &files, progress).map_err(|e| Fail::Io(e.to_string()))?;
+    gone(&old)?;
     if mine.is_empty() {
         return Ok(0);
     }

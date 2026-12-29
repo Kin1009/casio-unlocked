@@ -133,6 +133,25 @@ pub fn read_drive(p: &Path) -> io::Result<Vec<u8>> {
     read_by(&direct, p).or_else(|_| read_by(fs::OpenOptions::new().read(true), p))
 }
 
+/// A file on the calculator to write into, with `write_calc`. On Linux every write is on the drive before it returns.
+pub fn create_drive(p: &Path) -> io::Result<fs::File> {
+    let mut o = fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(target_os = "linux")]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_DSYNC);
+    o.open(p)
+}
+
+/// Writes on. Linux: 4 KiB at a time. CASIO's OS answers a longer transfer with the wrong "left over" count, which
+/// Linux believes and Windows doesn't: "Input/output error (os error 5)" on every calculator whose OS isn't our
+/// 15 MB one (that one has it fixed). Every such copy but one stopped there, 26 and 27 Dec 2026.
+pub fn write_calc(f: &mut fs::File, d: &[u8]) -> io::Result<()> {
+    for c in d.chunks(if cfg!(target_os = "linux") { IO } else { d.len().max(1) }) {
+        f.write_all(c)?;
+    }
+    Ok(())
+}
+
 pub fn write_drive(p: &Path, d: &[u8]) -> io::Result<()> {
     let mut o = fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
