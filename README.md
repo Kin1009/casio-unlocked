@@ -1,9 +1,34 @@
 # Casio Unlocked installer
 
 [![Discord](https://img.shields.io/badge/Discord-Join%20Casio%20Unlocked-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/RHapgDBtj7)
-[![Download](https://img.shields.io/badge/Download-casio--unlocked.pages.dev-ff1a08?style=for-the-badge)](https://casio-unlocked.pages.dev/)
+[![Download](https://img.shields.io/badge/Download-casio.sayer.dev-ff1a08?style=for-the-badge)](https://casio.sayer.dev/)
 
 **Help, bug reports and new apps: [join the Discord](https://discord.gg/RHapgDBtj7)**.
+
+This is [Kin](https://github.com/Kin1009)'s fork of [Casio Unlocked](https://github.com/PointOfPressure/casio-unlocked). This branch, `upstream-2.0.4`, is the newest: upstream 2.0.4 with the changes below. [`main`](https://github.com/Kin1009/casio-unlocked/tree/main) has the first four on upstream 2.0.2.
+
+## What this fork adds
+
+- **Model 875 on OS 02.20: 15 MB of storage**, as on a model 876.
+- **eActivity** in Games and apps, copied with its part file.
+- **Science** in Games and apps: Vietnam's school science and maths, grades 9 to 12, in Vietnamese.
+- **A macOS version** of the installer.
+- **Erase and restore** (Mac) for a model 875 that says File System ERROR.
+- **CG100+ builds without giac** can be packed, and CG100+'s part files may have hidden names (starting with ".").
+- The self-test also runs on a Mac and with a made-up payload.
+
+What has run where:
+
+- 15 MB on a model 875 on 02.20 was installed on one real 875 on 27 December 2026, before these changes were put together as they are now.
+- Erase and restore: the same steps worked on one real 875 with 02.00, in a separate tool. As part of this app they have only run on the self-test's mock calculator.
+- In an emulator the installer's other apps start on a model 875 with OS 02.00 and 02.20 (Prizoop on 02.00 with the fix that is in this branch). That has not been tried on a real calculator.
+- Kin's fork has no downloads of its own.
+
+> **Don't flash a calculator with a build of this branch. It isn't ready.** It has not been run on a real calculator. One self-test case fails on purpose until the new model 875 OS image has been tried on one.
+>
+> The downloads below are the official Casio Unlocked. They don't have these changes.
+
+The rest of this page describes the installer, with the changes in it.
 
 The desktop app that jailbreaks the CASIO fx-CG100 / Graph Math+. Rust binaries for Windows 10/11 x64,
 Linux x86_64 and macOS (the tested build is macOS x86_64), with a [GPUI](https://www.gpui.rs) window. It does this:
@@ -58,10 +83,10 @@ No. Copying an mpm.bin from MPM's or KhiCAS's download page replaces the Casio U
 **Can I use it in an exam?**
 No. Before an exam, use Restore stock OS to put CASIO's own OS back.
 
-**Downloads** (ready to run, with everything inside): https://casio-unlocked.pages.dev/
+**Official downloads** (ready to run, with everything inside): https://casio.sayer.dev/
 
-- Windows: https://casio-unlocked.pages.dev/dl/casio-unlocked-windows.zip
-- Linux: https://casio-unlocked.pages.dev/dl/casio-unlocked-linux-x86_64.tar.xz
+- Windows: https://casio.sayer.dev/dl/casio-unlocked-windows.zip
+- Linux: https://casio.sayer.dev/dl/casio-unlocked-linux-x86_64.tar.xz
 
 Each GitHub release here holds only `latest.json`, which the app reads on start to offer a newer version
 (the builds themselves are on the site above).
@@ -166,8 +191,9 @@ ported over by hand: keep each one small and about one thing, and say what was r
 - [NESizm](https://github.com/tswilliamson/nesizm) and [Prizoop](https://github.com/tswilliamson/prizoop) by Tim Williamson (MIT), CG100 ports by xamero; Prizoop changed here to start on OS 02.00 too (`tools/fix-prizoop.py`).
 - [Abyss](https://github.com/TheoPetreanu/abyss-cg100) by ~TanksForDying (GPL-2.0-or-later), after Krillion. ABYSS.DAT is CC BY-SA 4.0, with word frequencies from [wordfreq](https://github.com/rspeer/wordfreq) by Robyn Speer and words from [SCOWL](http://wordlist.aspell.net/).
 
+- [Kin](https://github.com/Kin1009): what this fork adds, listed at the top.
 - [FL74](https://github.com/FL74): how a model 875 on OS 02.20 can run add-ins, and the tests of it on their own calculator.
-- [CG100+](https://github.com/PointOfPressure/cg100-plus): PointOfPressure, Criftal, Kin1009 and bash-zip.
+- [CG100+](https://github.com/PointOfPressure/cg100-plus): PointOfPressure, Criftal, Kin and bash-zip.
 
 The other CG100 ports, CG100+, Pips and the Bad Apple player are by Casio Unlocked. The originals and their authors are credited above.
 
