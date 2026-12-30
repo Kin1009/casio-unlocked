@@ -1685,6 +1685,8 @@ fn cgplus_checks(check: &mut dyn FnMut(&str, bool, String)) {
     old_core[0x7000..0x700e].fill(0);
     let mut l1k = l1.clone();
     l1k.known.push((payload::sha256_hex(&old_core), "1.0.2".into()));
+    let mut l1s = l1.clone();
+    l1s.known.push((payload::sha256_hex(&old_core), "2.0.0".into()));
     let states = [
         ("nothing", home(&Usb::None, false, None, None, &l1), Home::Plug),
         ("OS Update", home(&Usb::Update, false, None, None, &l1), Home::OsMode),
@@ -1698,6 +1700,7 @@ fn cgplus_checks(check: &mut dyn FnMut(&str, bool, String)) {
         ("menu, no CG100+", show(&drive("menu", &[("mpm.bin", mpm)]), false, &l1), Home::Add),
         ("1.0.2", show(&drive("v102", &[("mpm.bin", mpm), ("CGOS.g3a", &old_core)]), true, &l1k), Home::Update(Some("1.0.2".into()))),
         ("a build nobody knows", show(&drive("test", &[("mpm.bin", mpm), ("CGOS.g3a", &old_core)]), true, &l1), Home::Update(None)),
+        ("another build of this version", show(&drive("same", &[("mpm.bin", mpm), ("CGOS.g3a", &old_core)]), true, &l1s), Home::Update(Some("2.0.0".into()))),
         ("CG100+ cut short", show(&drive("cut", &[("mpm.bin", mpm), ("CGOS.g3a", &old_core[..30_000])]), true, &l1k), Home::Mend { cut: false }),
         ("not an add-in", show(&drive("junk", &[("mpm.bin", mpm), ("CGOS.g3a", &old)]), true, &l1), Home::Mend { cut: false }),
         ("2.0.0 by hand, all there", show(&drive("hand", &b1.iter().map(|(n, d)| (*n, d.as_slice())).collect::<Vec<_>>()), true, &l1), Home::Current("2.0.0".into())),

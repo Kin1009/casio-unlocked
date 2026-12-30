@@ -361,6 +361,7 @@ impl Installer {
                 format!("Your calculator gets {storage}. Your files are saved first and put back after.\nIt takes about 20 minutes, most of it waiting.\n!Put in fresh batteries first."),
             ),
             Home::Add => (format!("Add CG100+ {v}."), "This calculator has the add-in menu but not CG100+. Adding it takes a minute, and nothing else changes.".into()),
+            Home::Update(Some(on)) if on == *v => (format!("Another build of CG100+ {v}."), "Your calculator has the same version, but not the same build. Update puts this app's build on it; your settings and files stay.".into()),
             Home::Update(Some(on)) => (format!("CG100+ {v} is out."), format!("Your calculator has {on}. Updating takes a few minutes; your settings and files stay.")),
             Home::Update(None) => (format!("CG100+ {v} is out."), "Your calculator has a CG100+ this app doesn't know, maybe a test version. Update replaces it; your settings and files stay.".into()),
             Home::Current(on) if on == *v => (format!("CG100+ {on} is up to date."), self.net_words().unwrap_or("It's the newest there is.").into()),

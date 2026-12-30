@@ -1025,7 +1025,8 @@ pub fn home(usb: &Usb, drive: bool, look: Option<&Look>, err: Option<&str>, list
     if let Some(v) = has.as_ref().filter(|_| later) {
         return Home::Current(v.clone());
     }
-    let same = has.as_deref().is_some_and(|v| !newer(&list.version, v));
+    // (another build under this version's number, a test one say, is not this version with a file missing)
+    let same = has.is_some() && list.parts.iter().flat_map(|p| &p.files).any(|f| f.name == CORE && on.core.as_ref().is_some_and(|c| c.0 == f.sha256));
     if !same {
         return match list.os.as_ref().filter(|o| o.small && !l.big) {
             Some(o) => Home::NeedsOs(o.why.clone()),

@@ -1,8 +1,9 @@
 # Building the Mac app
 
-Where these steps stand on 29 December 2026: the source builds on an Intel Mac, and that build has written the OS to a real
-875. The commands marked (*) have not been run on a Mac as they stand here: the build with the notes for eActivity in it, and
-the script that makes the `.app`. On Linux this version builds, and its self-test passes with the made-up payload.
+Where these steps stand on 30 December 2026: steps 2 and 3 were run as written on an Intel Mac with macOS 26.7.5, from a fresh
+clone with the real `payload/` copied in. The build takes about 20 minutes on a busy four-core Mac. The app came out of its zip
+and stayed open, and the self-test, run from inside the `.app`, passed. A build made the same way, without the notes for
+eActivity, wrote the OS to a real 875 on 29 December.
 
 The Mac app is this repository plus the same `payload/` the Windows and Linux builds use. Nothing in `payload/` depends on the
 platform. With the made-up payload (`tools/stub-payload.py`) the app builds and its self-test runs, but it refuses every real
@@ -10,7 +11,7 @@ calculator, so an app that can jailbreak needs the real one.
 
 ## Tools
 
-Built on macOS 15.7.7 (Intel) with Apple's command line tools (clang 17, `xcode-select --install`), Rust 1.97.1, Python 3 and
+Built on macOS 15.7.7 and 26.7.5 (Intel) with Apple's command line tools (clang 17, `xcode-select --install`), Rust 1.97.1, Python 3 and
 zstd. Full Xcode isn't needed: the shaders are made when the app starts.
 
 libusb is compiled into the app (`rusb` with `vendored`). Without that the app uses Homebrew's libusb and doesn't start on a
@@ -20,7 +21,7 @@ Mac that has none. `tools/make-app.sh` stops if the binary needs a library from 
 
 Easiest: make it on Linux with `tools/pack-payload.sh`, as for the other builds, and copy the whole `payload/` folder, with the
 hidden files (`cp -R payload/. …`, not `payload/*`). The full run of that script uses GNU `stat`, `sed -i` and `sha256sum`;
-only `pack-payload.sh cgplus …` is written for a Mac too.
+only `pack-payload.sh cgplus …` and `notes …` have run on a Mac.
 
 What the script needs under `ref/`: the two jailbroken images, the two stock images, CASIO's flasher, `mpm.bin`, CG100+,
 eActivity and the apps. The 875's 02.20 images are not extra inputs: the script makes all of them from the 876's.
@@ -59,7 +60,7 @@ After packing, `payload/SHA256SUMS` should say:
 ## 2. Build and test
 
 ```sh
-cargo build --release                    # (*)
+cargo build --release
 target/release/casio-unlocked selftest
 ```
 
@@ -74,8 +75,8 @@ Apple silicon: `cargo build --release --target aarch64-apple-darwin` on or for s
 ## 3. The app
 
 ```sh
-tools/make-app.sh target/release/casio-unlocked     # (*) dist/Casio Unlocked.app and dist/casio-unlocked-macos-ARCH.zip
-tools/try-app.sh dist/casio-unlocked-macos-*.zip     # (*) unzips it, checks the signature, starts it; it must stay open
+tools/make-app.sh target/release/casio-unlocked     # dist/Casio Unlocked.app and dist/casio-unlocked-macos-ARCH.zip
+tools/try-app.sh dist/casio-unlocked-macos-*.zip     # unzips it, checks the signature, starts it; it must stay open
 ```
 
 It signs ad-hoc, which needs no Apple account. It isn't notarised, so on first start macOS blocks it: unzip, move the app to
@@ -110,7 +111,8 @@ after 15 minutes, with no steps: that says nothing about the code.
 | Choosing CG100+'s files one by one | no | CG100+ starts with only the two files it can't do without | yes |
 | Restore stock OS, Rescue, Storage size back to 4.7 MB | no | no | yes |
 | Erase and restore | the steps, in a separate tool on 02.00 | no | yes |
-| Notes for eActivity | no | the pages are drawn in CG100+'s simulator | yes, also with the real pages (on Linux) |
+| Notes for eActivity | no | the pages are drawn in CG100+'s simulator | yes, also with the real pages |
 | Add files, the other apps | no | the apps start | yes |
-| The `.app` itself, made by `tools/make-app.sh` | no | | |
+| Update to another build under the same version number, without an OS write | no | the new files start | yes, with the real files |
+| The `.app` itself, made by `tools/make-app.sh` | no | | the self-test runs from inside it |
 | Any of this on an 876, or from an Apple silicon Mac | no | | the 876 part, on Intel |
