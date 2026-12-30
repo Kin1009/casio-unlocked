@@ -1024,11 +1024,15 @@ fn safety_checks(check: &mut dyn FnMut(&str, bool, String)) {
         unsafe { libc::raise(s) };
     }
     hold::wait_for_write(); // the writing thread itself must not wait for itself
-    let other = std::thread::spawn(|| {
+    // (counted from when that thread runs: on a busy computer it can start late)
+    let (up, started) = std::sync::mpsc::channel();
+    let other = std::thread::spawn(move || {
         let t = Instant::now();
+        let _ = up.send(());
         hold::wait_for_write();
         t.elapsed()
     });
+    let _ = started.recv();
     std::thread::sleep(Duration::from_millis(400));
     let waiting = !other.is_finished();
     drop(held);
