@@ -95,9 +95,11 @@ Runner names on 29 December 2026: `macos-15-intel` and `macos-26-intel` for Inte
 
 `.github/workflows/mac.yml` does it on both kinds: build, self-test, `tools/make-app.sh`, then `tools/try-app.sh` starts the app
 out of its zip and looks if it stays open; last, one app for both kinds. It runs on pull requests that touch the code, and by
-hand (Actions, mac, Run workflow). **It has not run yet.** On 29 December 2026 GitHub
-found no free Mac for it in four tries over an hour, with macOS 15 and 26, Intel and Apple silicon. Such a job ends as cancelled
-after 15 minutes, with no steps: that says nothing about the code.
+hand (Actions, mac, Run workflow).
+
+On 29 December 2026 all its steps passed on `macos-26-intel`, with the made-up payload. The Apple silicon job has not run
+yet: GitHub found no free Mac for it, and the job that makes one app for both kinds waits for it. A job that gets no Mac
+ends as cancelled after 15 minutes, with no steps: that says nothing about the code.
 
 ## What has been tried where, on a Mac
 
